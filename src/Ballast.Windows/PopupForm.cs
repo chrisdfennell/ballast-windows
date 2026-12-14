@@ -55,6 +55,7 @@ internal sealed class PopupForm : Form
 
         _runningTab.Click += (_, _) => { _showStopped = false; Render(); };
         _stoppedTab.Click += (_, _) => { _showStopped = true; Render(); };
+        _filter.PlaceholderText = "Filter (Ctrl+F)";
         _filter.TextChanged += (_, _) => Render();
         _filter.KeyDown += (_, e) =>
         {
@@ -79,7 +80,6 @@ internal sealed class PopupForm : Form
     }
 
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
-    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
 
     protected override void OnHandleCreated(EventArgs e)
     {
@@ -87,13 +87,12 @@ internal sealed class PopupForm : Form
         // Rounded corners on Windows 11; ignored elsewhere.
         var round = 2;
         try { DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); } catch { }
-        SendMessage(_filter.Handle, 0x1501 /* EM_SETCUEBANNER */, 1, "Filter (Ctrl+F)");
     }
 
     public void ApplyTheme()
     {
         _theme = Theme.Current();
-        BackColor = _theme.Border;
+        BackColor = _theme.Background;
         foreach (Control c in Controls)
         {
             c.BackColor = _theme.Background;
@@ -154,6 +153,15 @@ internal sealed class PopupForm : Form
         var oldBottom = Bottom;
         Size = new Size(width, y + 1);
         if (Visible) Top = oldBottom - Height; // grow upwards from the taskbar
+        Invalidate(true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        // A one-pixel frame, since the window has no border of its own.
+        using var pen = new Pen(_theme.Border);
+        e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
     }
 
     public void Render()

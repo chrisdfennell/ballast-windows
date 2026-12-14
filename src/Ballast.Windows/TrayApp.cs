@@ -46,7 +46,9 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         Store = new ContainerStore(
             Settings,
             demo ? _ => new DemoContainerSource() : ContainerStore.SshSourceFor,
-            historyStore: new FileDowntimeHistoryStore(Path.Combine(dir, "history.json")),
+            historyStore: demo
+                ? new InMemoryDowntimeHistoryStore(DemoHistory.Events(DateTimeOffset.Now))
+                : new FileDowntimeHistoryStore(Path.Combine(dir, "history.json")),
             notifier: this,
             registry: registry,
             requiresSshConfiguration: !demo);

@@ -97,3 +97,18 @@ public sealed class DemoImageRegistry : IImageRegistry
     public Task<string?> VersionTagAsync(ImageReference reference, string digest) =>
         Task.FromResult(DemoContainerSource.RemoteTags.GetValueOrDefault(reference.Repository));
 }
+
+/// <summary>A few past events so the demo's History window has something in it.</summary>
+public static class DemoHistory
+{
+    public static List<DowntimeEvent> Events(DateTimeOffset now) =>
+    [
+        new() { ContainerName = "sonarr", Kind = DowntimeKind.Updated, At = now.AddDays(-6).AddHours(-3), Image = "lscr.io/linuxserver/sonarr:latest", FromVersion = "4.0.18.2978", ToVersion = "4.0.19.2979" },
+        new() { ContainerName = "immich-postgres", Kind = DowntimeKind.Exited, At = now.AddDays(-4).AddHours(-7), ExitCode = 137, OomKilled = true, Image = "tensorchord/pgvecto-rs:pg14-v0.2.0" },
+        new() { ContainerName = "immich-postgres", Kind = DowntimeKind.Started, At = now.AddDays(-4).AddHours(-6).AddMinutes(-48) },
+        new() { ContainerName = "plex", Kind = DowntimeKind.Exited, At = now.AddDays(-2).AddHours(-1), ExitCode = 0, UserInitiated = true, Image = "plexinc/pms-docker:latest" },
+        new() { ContainerName = "plex", Kind = DowntimeKind.Started, At = now.AddDays(-2).AddMinutes(-52) },
+        new() { ContainerName = "transmission", Kind = DowntimeKind.Exited, At = now.AddDays(-1).AddHours(-2), ExitCode = 137, Image = "linuxserver/transmission:latest" },
+        new() { ContainerName = "homeassistant", Kind = DowntimeKind.CrashRestarted, At = now.AddMinutes(-40), ExitCode = 1, Occurrences = 4, Image = "ghcr.io/home-assistant/home-assistant:stable" },
+    ];
+}
