@@ -74,7 +74,7 @@ internal sealed class HistoryForm : Form
         _list.Items.Clear();
         foreach (var e in history.Reverse().Where(e => name is null || e.ContainerName == name))
         {
-            var what = e.Summary + (e.OccurrenceCount > 1 ? $" ({e.OccurrenceCount} times)" : "") + (e.UserInitiated ? " (by you)" : "");
+            var what = e.Summary + (e.UserInitiated ? " (by you)" : "");
             var down = downtimes.TryGetValue(e.Id, out var d) ? DowntimeEvent.FormatDuration(d) : "";
             var item = new ListViewItem([e.At.LocalDateTime.ToString("g"), e.ContainerName, what, down]);
             if (e.IsNotifiable) item.ForeColor = Theme.Down;

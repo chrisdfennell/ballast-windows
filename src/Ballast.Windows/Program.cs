@@ -141,6 +141,8 @@ internal static class Screenshot
     public static void Save(Form form, string path)
     {
         if (!form.Visible) form.Show();
+        // Keep the pointer, and any tooltip it raises, out of the picture.
+        Cursor.Position = new Point(0, 0);
         var wasTopMost = form.TopMost;
         form.TopMost = true;
         form.Activate();

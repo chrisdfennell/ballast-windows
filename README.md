@@ -6,6 +6,19 @@ Docker containers on your NAS, from the Windows system tray: what's running, wha
 
 This is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), the macOS menu bar app by Bryan Manio. It keeps the original's design: nothing runs on your PC but a tray app, and nothing runs on the NAS but a short POSIX shell script that Docker answers through, reached over your own SSH key. Like the original it is free software under the GNU GPL, version 3 (see `LICENSE`).
 
+## Screenshots
+
+<p>
+  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup.png" alt="The Ballast popup in light mode, listing containers grouped by project" width="300">
+  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup-dark.png" alt="The same popup in dark mode" width="300">
+</p>
+<p>
+  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/settings-1.png" alt="Settings: NAS type, setup steps and SSH destination" width="420">
+  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/history.png" alt="History: crashes, restarts, stops and updates per container" width="520">
+</p>
+
+These are taken from the demo data by the build on Windows. To refresh them after changing the UI, run the Build workflow by hand from the Actions tab.
+
 ## Download
 
 From the [latest release](https://github.com/chrisdfennell/ballast-windows/releases/latest), take either:
@@ -110,8 +123,10 @@ Ballast stores no passwords; it uses your SSH key. Settings and history are in `
 Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
 
 1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
-2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab and History, then quits) in light and dark mode and saves screenshots of each window, builds the installer with Inno Setup, then installs and uninstalls it silently.
-3. The exe, the installer, the checksums and the screenshots are kept with each run under *Actions*.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab and History, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
+3. The exe, the installer and the checksums are kept with each run under *Actions*.
+
+Screenshots are only taken when you start a build by hand (*Actions* > *Build* > *Run workflow*) or push a release tag. That run also saves each window in light and dark mode and puts the pictures on the `screenshots` branch, which the README shows.
 
 To publish a release, push a version tag; the same checks run, then a GitHub release is created with the files:
 

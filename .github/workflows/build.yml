@@ -2,6 +2,7 @@ name: Build
 
 # Every push and pull request: run the tests, build Ballast.exe and the installer on Windows,
 # start the app once to check it opens, and install and uninstall it.
+# A build started by hand from the Actions tab also takes screenshots for the README.
 # A tag like v1.2.0 does the same and then publishes a GitHub release with the files.
 
 on:
@@ -21,6 +22,9 @@ permissions:
 env:
   DOTNET_NOLOGO: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  # Screenshots are only taken on a build started by hand (Actions > Build > Run workflow)
+  # and on a release tag, not on every push.
+  TAKE_SCREENSHOTS: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   test:
@@ -89,34 +93,40 @@ jobs:
           -p:Version=${{ steps.version.outputs.version }}
           -o publish
 
-      - name: Start the app, open each window and take screenshots (light, then dark)
+      - name: Start the app and open each window (with screenshots on manual builds and releases)
         shell: pwsh
         run: |
           $exe = (Resolve-Path publish/Ballast.exe).Path
+          $shots = $env:TAKE_SCREENSHOTS -eq 'true'
+          $arguments = if ($shots) { "--smoke-test --screenshots `"$PWD\screenshots`"" } else { '--smoke-test' }
+          $themes = if ($shots) { 1, 0 } else { , 1 }
           $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
           New-Item -Path $personalize -Force | Out-Null
-          foreach ($light in 1, 0) {
+          foreach ($light in $themes) {
             Set-ItemProperty -Path $personalize -Name AppsUseLightTheme -Value $light -Type DWord
             Set-ItemProperty -Path $personalize -Name SystemUsesLightTheme -Value $light -Type DWord
-            $p = [System.Diagnostics.Process]::Start($exe, "--smoke-test --screenshots `"$PWD\screenshots`"")
+            $p = [System.Diagnostics.Process]::Start($exe, $arguments)
             if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'The app did not quit within 3 minutes' }
             $log = Join-Path $env:APPDATA 'Ballast\ballast.log'
             if (Test-Path $log) { Get-Content $log }
             if ($p.ExitCode -ne 0) { throw "The smoke test failed with exit code $($p.ExitCode)" }
           }
-          Get-ChildItem screenshots | Format-Table Name, Length
-          if (-not (Test-Path screenshots\popup.png)) { throw 'No popup screenshot was saved' }
-          Write-Host 'The app started, opened the popup, Settings and History, and quit cleanly, in light and dark.'
+          if ($shots) {
+            Get-ChildItem screenshots | Format-Table Name, Length
+            if (-not (Test-Path screenshots\popup.png)) { throw 'No popup screenshot was saved' }
+          }
+          Write-Host 'The app started, opened the popup, Settings and History, and quit cleanly.'
 
       - uses: actions/upload-artifact@v4
+        if: env.TAKE_SCREENSHOTS == 'true'
         with:
           name: screenshots
           path: screenshots/*.png
           if-no-files-found: error
 
-      # The README shows these, so they always match the current main branch.
+      # The README shows these from the screenshots branch.
       - name: Publish the screenshots to the screenshots branch
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: env.TAKE_SCREENSHOTS == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,7 +134,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'screenshots-branch'
           New-Item -ItemType Directory -Path $dir -Force | Out-Null
           Copy-Item screenshots\*.png $dir
-          Set-Content (Join-Path $dir 'README.md') "Screenshots of Ballast for Windows, taken by the Build workflow from commit $env:GITHUB_SHA. This branch is replaced on every build of main."
+          Set-Content (Join-Path $dir 'README.md') "Screenshots of Ballast for Windows, taken by the Build workflow from commit $env:GITHUB_SHA. This branch is replaced each time screenshots are taken."
           Push-Location $dir
           git init -q -b screenshots
           git config user.name 'github-actions[bot]'
