@@ -22,6 +22,8 @@ internal sealed class PopupForm : Form
     private readonly Label _footer = new() { AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
     private bool _showStopped;
     private string? _bannerAction;
+    // Control.Visible reads false while the window itself is hidden, so keep our own flag for layout.
+    private bool _bannerShown;
 
     public PopupForm(TrayApp app)
     {
@@ -134,7 +136,7 @@ internal sealed class PopupForm : Form
         _filter.SetBounds(pad, y, inner - pad * 2, _filter.PreferredHeight);
         y = _filter.Bottom + (int)(8 * s);
 
-        if (_banner.Visible)
+        if (_bannerShown)
         {
             var size = TextRenderer.MeasureText(_banner.Text, _banner.Font, new Size(inner - pad * 2 - 16, 0), TextFormatFlags.WordBreak);
             _banner.SetBounds(pad, y, inner - pad * 2, size.Height + _banner.Padding.Vertical);
@@ -229,7 +231,8 @@ internal sealed class PopupForm : Form
             text = string.Join("\n", store.Warnings.Take(2));
         }
 
-        _banner.Visible = text is not null;
+        _bannerShown = text is not null;
+        _banner.Visible = _bannerShown;
         if (text is null) return;
         _banner.Text = text;
         _banner.BackColor = Blend(color, _theme.Background, _theme.Dark ? 0.30 : 0.18);
