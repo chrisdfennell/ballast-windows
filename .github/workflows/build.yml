@@ -114,6 +114,7 @@ jobs:
           if ($shots) {
             Get-ChildItem screenshots | Format-Table Name, Length
             if (-not (Test-Path screenshots\popup.png)) { throw 'No popup screenshot was saved' }
+            if (-not (Test-Path screenshots\setup-1.png)) { throw 'No setup wizard screenshot was saved' }
           }
           Write-Host 'The app started, opened the popup, Settings and History, and quit cleanly.'
 

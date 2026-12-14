@@ -1,23 +1,68 @@
-# Ballast for Windows
+<p align="center">
+  <img src="docs/images/ballast.png" alt="" width="88">
+</p>
 
-[![Build](https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml/badge.svg)](https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml)
+<h1 align="center">Ballast for Windows</h1>
 
-Docker containers on your NAS, from the Windows system tray: what's running, what's healthy, what stopped, which images have updates, and one-click start, stop, restart and "open web UI".
+<p align="center">
+  <b>Docker containers on your NAS, one click from the Windows tray.</b><br>
+  What's running, what's healthy, what stopped, which images have updates, and start, stop, restart or open any of them without leaving your desk.
+</p>
 
-This is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), the macOS menu bar app by Bryan Manio. It keeps the original's design: nothing runs on your PC but a tray app, and nothing runs on the NAS but a short POSIX shell script that Docker answers through, reached over your own SSH key. Like the original it is free software under the GNU GPL, version 3 (see `LICENSE`).
+<p align="center">
+  <a href="https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml"><img src="https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2f6fd6" alt="Windows 10 and 11">
+  <img src="https://img.shields.io/badge/.NET-8-512bd4" alt=".NET 8">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3a7d44" alt="License: GPL-3.0"></a>
+</p>
+
+<p align="center">
+  <a href="#download"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="#set-up"><b>Set up</b></a> &nbsp;·&nbsp;
+  <a href="#try-it-first-without-a-nas"><b>Try the demo</b></a> &nbsp;·&nbsp;
+  <a href="#using-it"><b>Using it</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/bryanmanio/ballast">The Mac original</a>
+</p>
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup.png" alt="The Ballast popup: containers grouped by project, each with its status, ports and update badge" width="360"></picture>
+</p>
+
+Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), the macOS menu bar app by Bryan Manio. It keeps the original's design: nothing runs on your PC but a tray app, and nothing runs on the NAS but a short POSIX shell script that Docker answers through, reached over your own SSH key. Like the original it is free software under the GNU GPL, version 3 (see `LICENSE`).
+
+**At a glance**
+
+- **Every container at a glance**, grouped by Compose project, with health, uptime and the ports it publishes.
+- **One click** to open a container's web UI, or to start, stop and restart it.
+- **Image updates** flagged per container, with the `docker compose pull && up -d` line ready to copy.
+- **History** of crashes, restarts, stops and updates, and a tray dot that turns amber or red when something isn't healthy.
+- **Works with most NAS brands**: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster and plain Linux.
+- **A setup wizard** that does the SSH key, the agent and the checks for you. Your NAS password is used once and never saved.
 
 ## Screenshots
 
-<p>
-  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup.png" alt="The Ballast popup in light mode, listing containers grouped by project" width="300">
-  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup-dark.png" alt="The same popup in dark mode" width="300">
-</p>
-<p>
-  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/settings-1.png" alt="Settings: NAS type, setup steps and SSH destination" width="420">
-  <img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/history.png" alt="History: crashes, restarts, stops and updates per container" width="520">
-</p>
+<table>
+  <tr>
+    <td align="center" colspan="2"><b>Setting up</b>: pick your NAS, check a few things, sign in once</td>
+  </tr>
+  <tr>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-2-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-2.png" alt="Setup wizard: pick which NAS you have" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-3-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-3.png" alt="Setup wizard: a short checklist of what to turn on on the NAS" width="400"></picture></td>
+  </tr>
+  <tr>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-6-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-6.png" alt="Setup wizard: each setup step checked off as it finishes" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-7-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-7.png" alt="Setup wizard: connected, with the Docker version and the number of containers" width="400"></picture></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><b>Day to day</b>: what happened, and where to change things</td>
+  </tr>
+  <tr>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/history-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/history.png" alt="History: crashes, restarts, stops and updates per container" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/settings-1-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/settings-1.png" alt="Settings, Connection tab: the connection status, Run setup again, and the advanced options folded away" width="400"></picture></td>
+  </tr>
+</table>
 
-These are taken from the demo data by the build on Windows. To refresh them after changing the UI, run the Build workflow by hand from the Actions tab.
+<sub>Taken from the demo data by the build on Windows, in light and dark mode: GitHub shows the ones that match your theme. To refresh them after changing the UI, run the Build workflow by hand from the Actions tab.</sub>
 
 ## Download
 
@@ -34,7 +79,7 @@ Windows SmartScreen may warn the first time, since the files aren't code-signed:
 
 | Path | What it is |
 |---|---|
-| `nas\deploy-key.ps1` | Sets up SSH key sign-in to the NAS (asks for the NAS password once or twice). |
+| `nas\deploy-key.ps1` | Sets up SSH key sign-in to the NAS from the command line (the setup wizard does the same in the app). |
 | `nas\deploy.ps1` | Installs the agent on the NAS with a narrow sudo rule. Only for "Installed" mode. |
 | `nas\ballast-agent` | The script that runs on the NAS. Ballast also carries a copy inside the .exe. |
 | `nas\install.sh`, `nas\install-key.sh` | Run on the NAS by the two .ps1 scripts. |
@@ -51,12 +96,26 @@ Demo mode shows ten sample containers with every status (healthy, unhealthy, res
 
 ## Set up
 
-1. Windows 10 (1809 or later) and 11 include the OpenSSH client. If `ssh` isn't found in PowerShell, add it under Settings > System > Optional features > OpenSSH Client.
-2. Run `Ballast.exe`. The Settings window opens. Pick your NAS type: Ballast fills in the right options and shows the steps for that NAS.
-3. Follow those steps, enter the SSH destination (for example `admin@qnap.local`), and press **Test connection**.
-4. Save. Ballast lives in the tray (you may need to drag its icon out of the ^ overflow area). Click it, or press **Ctrl+Alt+B**.
+Run `Ballast.exe`. The first time, the setup wizard opens:
 
-If PowerShell refuses to run the scripts, run them as `powershell -ExecutionPolicy Bypass -File .\nas\deploy-key.ps1 ...`, or right-click each .ps1 > Properties > Unblock first.
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-4-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-4.png" alt="Setup wizard: sign in with the NAS address, user name and password" width="420"></picture>
+</p>
+
+1. **Which NAS?** Pick yours: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster or another Linux server.
+2. **Get it ready.** A short checklist of what to turn on on the NAS (SSH, an account that may use it, the NAS's Docker app). If it's already done, press Next.
+3. **Sign in** with the NAS address, user name and password. The password is used once, to set things up, and never saved.
+4. **Is this your NAS?** The first time this PC connects, Ballast shows the NAS's fingerprint and asks before trusting it. If that NAS's key ever changes, setup stops and says so.
+5. **Setting up.** Ballast makes its own SSH key (`%USERPROFILE%\.ssh\id_ballast`), adds it to the NAS, installs the agent where that NAS needs it, and checks that Docker answers over the new key. If a step fails, it says what went wrong in plain words, with *Try again*.
+6. **Done.** Ballast lives in the tray (you may need to drag its icon out of the ^ overflow area). Click it, or press **Ctrl+Alt+B**.
+
+Run it again any time from the tray menu (*Set up…*) or *Settings > Connection > Run setup again…*. Everything it sets is also under *Advanced* on that tab.
+
+Windows 10 (1809 or later) and 11 include the OpenSSH client that Ballast uses for every refresh. If the wizard says `ssh` isn't there, add it under *Settings > System > Optional features > OpenSSH Client*.
+
+### Prefer the command line?
+
+The scripts in `nas\` do the same as the wizard: `.\nas\deploy-key.ps1 <user>@<nas>` sets up key sign-in (add `-Simple` on QNAP, Asustor and TerraMaster), and `.\nas\deploy.ps1 <user>@<nas>` installs the agent for Installed mode. Then enter the SSH destination under *Settings > Connection > Advanced* and press **Test connection**. If PowerShell refuses to run them, use `powershell -ExecutionPolicy Bypass -File .\nas\deploy-key.ps1 ...`, or right-click each .ps1 > Properties > Unblock first.
 
 ### Two ways to run the agent
 
@@ -67,28 +126,14 @@ If PowerShell refuses to run the scripts, run them as `powershell -ExecutionPoli
 
 ### Per NAS
 
-**QNAP (QTS / QuTS hero)**
-- Control Panel > Network & File Services > Telnet / SSH: tick *Allow SSH connection*; under *Edit Access Permission*, allow the account.
-- Container Station must be installed. The agent finds its `docker` through QNAP's own package registry (`getcfg container-station Install_Path`), so it works whichever volume Container Station lives on.
-- `.\nas\deploy-key.ps1 admin@qnap.local -Simple` adds your key. On QNAP it's also written to `/etc/config/ssh/authorized_keys`, the part of the system QNAP keeps across reboots.
-- Settings: QNAP, Inline, Use sudo off.
+What the wizard does differently for each NAS, and what it can't do for you:
 
-**Synology (DSM 7)**
-- Control Panel > Terminal & SNMP: enable SSH. Use an administrators-group account. Container Manager must be installed.
-- `.\nas\deploy-key.ps1 you@diskstation.local`, then `.\nas\deploy.ps1 you@diskstation.local`.
-- Settings: Synology, Installed, Use sudo on. (Inline with sudo also works, but needs a sudo rule anyway, so Installed is simpler.)
-
-**Unraid**
-- Add your public key under Users > root > SSH authorized keys. Run `ssh root@tower.local` once in PowerShell and answer yes, so Windows trusts it.
-- Settings: Unraid, Inline, Use sudo off.
-
-**TrueNAS SCALE 24.10 or later** (earlier releases ran apps on Kubernetes, not Docker)
-- Start the SSH service. Give your admin user your public key and either *Allow all sudo commands with no password*, or put it in the `docker` group and turn Use sudo off.
-- Settings: TrueNAS SCALE, Inline.
-
-**OpenMediaVault, other Linux servers**: Installed mode with `deploy-key.ps1` and `deploy.ps1`, as for Synology; or Inline with Use sudo off if your account is in the `docker` group.
-
-**Asustor, TerraMaster**: Inline. Sign in as an account that can run Docker (root, or sudo with a rule).
+- **QNAP (QTS / QuTS hero)**: Inline, no sudo. The key also goes into QNAP's own key file under `/etc/config`, the part of the system QNAP keeps across reboots. The agent finds Container Station's `docker` through QNAP's own package registry, whichever volume it lives on. QTS's text menu at sign-in doesn't get in the way: Ballast runs commands directly.
+- **Synology (DSM 7)**: Installed, with a sudo rule for that one script. The wizard installs both, using your password once for sudo.
+- **Unraid**: Inline, as root. Unraid only keeps keys you paste into its own settings, so the wizard shows the key with a *Copy* button and waits while you paste it under *Users > root > SSH authorized keys*.
+- **TrueNAS SCALE 24.10 or later** (earlier releases ran apps on Kubernetes, not Docker): Inline with sudo. Paste the key the wizard shows under *Credentials > Users > your user > Authorized Keys*. If sudo asks for a password, turn on *Allow all sudo commands with no password* for that user and press *Try again*, or put the user in the `docker` group and turn *Use sudo* off under *Advanced*.
+- **OpenMediaVault, other Linux servers**: Installed, as on Synology. Inline with *Use sudo* off also works if your account is in the `docker` group.
+- **Asustor**: Inline. **TerraMaster**: Inline; if sudo asks for a password, the wizard switches to Installed and adds the sudo rule itself.
 
 ### Remote access
 
@@ -110,13 +155,13 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 - Tray icon and popup window instead of a menu bar item and popover; balloon notifications instead of macOS notifications; Ctrl+Alt+B instead of ⌥⌘B.
 - Works with more than Synology: the agent finds Docker on QNAP, Asustor, Unraid, TrueNAS SCALE, OpenMediaVault and plain Linux, and the new Inline mode needs nothing installed, for systems that wipe `/usr/local/bin` at reboot.
 - Windows' OpenSSH can't share one connection between commands, so every refresh opens a new SSH connection. It's quick on a LAN; if you notice it on a slow link, raise the refresh interval.
-- The deploy scripts are PowerShell, and ask for the NAS password more than once for the same reason.
+- Setup is a wizard in the app that asks for the NAS password once; the PowerShell scripts are still there for the command line.
 - No in-app check for new versions yet; new versions are published as GitHub releases.
 - Optional *Start Ballast when I sign in to Windows* setting (off by default).
 
 ## Privacy
 
-Ballast stores no passwords; it uses your SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest; turn it off under Settings > General.
+Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest; turn it off under Settings > General.
 
 ## Building
 
@@ -144,6 +189,6 @@ and, for the installer, with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 
 `Ballast.exe --smoke-test --screenshots <folder>` runs the same self-check locally.
 
-## Licence and credit
+## License and credit
 
-Ballast is © Bryan Manio and contributors, licensed under the GNU General Public License v3.0. This port is a derivative work under the same licence: the NAS scripts are the original's with the changes marked at the top of `ballast-agent`, and the C# code is a translation of the original Swift. See `NOTICE`.
+Ballast is © Bryan Manio and contributors, licensed under the GNU General Public License v3.0. This port is a derivative work under the same license: the NAS scripts are the original's with the changes marked at the top of `ballast-agent`, and the C# code is a translation of the original Swift. See `NOTICE`.
