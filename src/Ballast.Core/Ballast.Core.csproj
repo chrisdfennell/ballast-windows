@@ -13,4 +13,7 @@
     <EmbeddedResource Include="..\..\nas\install.sh" LogicalName="Ballast.Core.nas.install.sh" />
     <EmbeddedResource Include="..\..\nas\install-key.sh" LogicalName="Ballast.Core.nas.install-key.sh" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+  </ItemGroup>
 </Project>

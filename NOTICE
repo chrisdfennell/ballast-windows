@@ -17,3 +17,11 @@ Changes from the original (December 2026):
 This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See the GNU General Public License for details.
+
+Third-party software included in the Windows build:
+- SSH.NET (https://github.com/sshnet/SSH.NET), MIT License. Used by the setup
+  wizard to sign in to the NAS with a password, once.
+- BouncyCastle.Cryptography (https://www.bouncycastle.org/), MIT License, and
+  Microsoft.Extensions.Logging.Abstractions and
+  Microsoft.Extensions.DependencyInjection.Abstractions (https://dot.net/),
+  MIT License. SSH.NET depends on them.
