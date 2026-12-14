@@ -49,6 +49,10 @@ public class SetupPlanTests
             Assert.Contains("Allow all sudo commands with no password", plan.SudoRefusedText);
         else
             Assert.Equal(NoSudo, plan.SudoRefusedText);
+
+        // American English: a setting is turned on, never "ticked".
+        Assert.All(plan.Checklist.Append(plan.PasteLocation ?? "").Append(plan.SudoRefusedText),
+            text => Assert.DoesNotMatch(@"(?i)\b(un)?tick(s|ed|ing)?\b", text));
     }
 
     [Fact]

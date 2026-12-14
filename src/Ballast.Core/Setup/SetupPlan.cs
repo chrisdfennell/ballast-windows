@@ -48,8 +48,8 @@ public sealed record SetupPlan(
             ]),
         NasType.Qnap => Make(type, KeyMethod.Simple,
             [
-                "SSH is turned on: in QTS, Control Panel > Network & File Services > Telnet / SSH > Allow SSH connection.",
-                "Your account is an administrator that may use SSH (Edit Access Permission on that page). The built-in admin account works.",
+                "SSH is turned on: in QTS, Control Panel > Network & File Services > Telnet / SSH.",
+                "Your administrator account may use SSH (Edit Access Permission on that page).",
                 "Container Station is installed (App Center).",
             ]),
         NasType.Unraid => Make(type, KeyMethod.PasteInUi,
@@ -60,13 +60,13 @@ public sealed record SetupPlan(
             pasteLocation: "Users > root > SSH authorized keys"),
         NasType.TrueNas => Make(type, KeyMethod.PasteInUi,
             [
-                "SSH is running: System > Services > SSH, with Start Automatically ticked.",
+                "SSH is running: System > Services > SSH, with Start Automatically turned on.",
                 "You have an admin user (truenas_admin on a new install).",
                 "TrueNAS SCALE is version 24.10 (Electric Eel) or later, so apps run on Docker.",
             ],
             SudoFallback.TellUserToAllowInUi,
             pasteLocation: "Credentials > Users > your user > Authorized Keys",
-            sudoRefusedText: "In TrueNAS: Credentials > Users > your user > tick Allow all sudo commands with no password, then press Try again."),
+            sudoRefusedText: "In TrueNAS: Credentials > Users > your user > turn on Allow all sudo commands with no password, then press Try again."),
         NasType.OpenMediaVault => Make(type, KeyMethod.RootOwned,
             [
                 "SSH is turned on: Services > SSH.",
