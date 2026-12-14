@@ -1,20 +1,34 @@
 # Ballast for Windows
 
+[![Build](https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml/badge.svg)](https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml)
+
 Docker containers on your NAS, from the Windows system tray: what's running, what's healthy, what stopped, which images have updates, and one-click start, stop, restart and "open web UI".
 
 This is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), the macOS menu bar app by Bryan Manio. It keeps the original's design: nothing runs on your PC but a tray app, and nothing runs on the NAS but a short POSIX shell script that Docker answers through, reached over your own SSH key. Like the original it is free software under the GNU GPL, version 3 (see `LICENSE`).
 
-## What's in the folder
+## Download
+
+From the [latest release](https://github.com/chrisdfennell/ballast-windows/releases/latest), take either:
+
+- **`Ballast-Setup-<version>-x64.exe`**: the installer. It installs for your Windows account only (no admin prompt), into `%LOCALAPPDATA%\Programs\Ballast`, adds Start menu shortcuts for Ballast and its demo, and has a normal uninstaller under Settings > Apps. Running a newer installer upgrades in place and keeps your settings.
+- **`Ballast-<version>-x64.exe`**: the same app as one file. Nothing to install and no .NET needed; put it anywhere and run it.
+
+`SHA256SUMS.txt` lists the checksums of both.
+
+Windows SmartScreen may warn the first time, since the files aren't code-signed: choose *More info* > *Run anyway*.
+
+## What's in the repo
 
 | Path | What it is |
 |---|---|
-| `Ballast.exe` | The app. The self-contained build needs nothing installed; the small build needs the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0). |
 | `nas\deploy-key.ps1` | Sets up SSH key sign-in to the NAS (asks for the NAS password once or twice). |
 | `nas\deploy.ps1` | Installs the agent on the NAS with a narrow sudo rule. Only for "Installed" mode. |
 | `nas\ballast-agent` | The script that runs on the NAS. Ballast also carries a copy inside the .exe. |
 | `nas\install.sh`, `nas\install-key.sh` | Run on the NAS by the two .ps1 scripts. |
 | `src\` | Source: `Ballast.Core` (everything but the UI, cross-platform) and `Ballast.Windows` (the tray app). |
 | `tests\` | Unit tests for the core, including running the real agent script against a fake Docker. |
+| `installer\Ballast.iss` | The Inno Setup script for the installer. |
+| `.github\workflows\build.yml` | The automatic build (see Building). |
 
 ## Try it first without a NAS
 
@@ -84,7 +98,7 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 - Works with more than Synology: the agent finds Docker on QNAP, Asustor, Unraid, TrueNAS SCALE, OpenMediaVault and plain Linux, and the new Inline mode needs nothing installed, for systems that wipe `/usr/local/bin` at reboot.
 - Windows' OpenSSH can't share one connection between commands, so every refresh opens a new SSH connection. It's quick on a LAN; if you notice it on a slow link, raise the refresh interval.
 - The deploy scripts are PowerShell, and ask for the NAS password more than once for the same reason.
-- No in-app check for new Ballast versions (there's no release feed for this port yet).
+- No in-app check for new versions yet; new versions are published as GitHub releases.
 - Optional *Start Ballast when I sign in to Windows* setting (off by default).
 
 ## Privacy
@@ -93,10 +107,27 @@ Ballast stores no passwords; it uses your SSH key. Settings and history are in `
 
 ## Building
 
-With the .NET 8 SDK, on Windows or anywhere else:
+Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
+
+1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab and History, then quits) in light and dark mode and saves screenshots of each window, builds the installer with Inno Setup, then installs and uninstalls it silently.
+3. The exe, the installer, the checksums and the screenshots are kept with each run under *Actions*.
+
+To publish a release, push a version tag; the same checks run, then a GitHub release is created with the files:
+
+    git tag v1.0.1
+    git push origin v1.0.1
+
+To build on your own machine with the .NET 8 SDK:
 
     dotnet test tests/Ballast.Core.Tests
-    dotnet publish src/Ballast.Windows -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+    dotnet publish src/Ballast.Windows -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish
+
+and, for the installer, with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+
+    iscc /DAppVersion=1.0.1 installer\Ballast.iss
+
+`Ballast.exe --smoke-test --screenshots <folder>` runs the same self-check locally.
 
 ## Licence and credit
 

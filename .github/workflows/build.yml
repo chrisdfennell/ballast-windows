@@ -1,0 +1,180 @@
+name: Build
+
+# Every push and pull request: run the tests, build Ballast.exe and the installer on Windows,
+# start the app once to check it opens, and install and uninstall it.
+# A tag like v1.2.0 does the same and then publishes a GitHub release with the files.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  test:
+    name: Core tests (Linux, runs the NAS script)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Check the NAS script with sh
+        run: sh -n nas/ballast-agent && sh -n nas/install.sh && sh -n nas/install-key.sh
+      - name: Run tests
+        run: dotnet test tests/Ballast.Core.Tests/Ballast.Core.Tests.csproj -c Release --logger "console;verbosity=normal"
+
+  windows:
+    name: Windows build, installer and checks
+    runs-on: windows-latest
+    needs: test
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Work out the version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $v = $env:GITHUB_REF_NAME -replace '^v', ''
+            if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Tags must look like v1.2.3, got $env:GITHUB_REF_NAME" }
+          } else {
+            [xml]$proj = Get-Content src/Ballast.Windows/Ballast.Windows.csproj
+            $base = ($proj.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+            $v = "$base.$env:GITHUB_RUN_NUMBER"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $v"
+
+      - name: Check the PowerShell setup scripts parse in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem nas\*.ps1) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $bad++; $errors | ForEach-Object { Write-Host "$($f.Name): $_" } }
+            else { Write-Host "$($f.Name): OK" }
+          }
+          if ($bad) { exit 1 }
+
+      - name: Build Ballast.exe (single file, no .NET needed)
+        shell: pwsh
+        run: >
+          dotnet publish src/Ballast.Windows/Ballast.Windows.csproj -c Release -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=embedded
+          -p:Version=${{ steps.version.outputs.version }}
+          -o publish
+
+      - name: Start the app, open each window and take screenshots (light, then dark)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path publish/Ballast.exe).Path
+          $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item -Path $personalize -Force | Out-Null
+          foreach ($light in 1, 0) {
+            Set-ItemProperty -Path $personalize -Name AppsUseLightTheme -Value $light -Type DWord
+            Set-ItemProperty -Path $personalize -Name SystemUsesLightTheme -Value $light -Type DWord
+            $p = [System.Diagnostics.Process]::Start($exe, "--smoke-test --screenshots `"$PWD\screenshots`"")
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'The app did not quit within 3 minutes' }
+            $log = Join-Path $env:APPDATA 'Ballast\ballast.log'
+            if (Test-Path $log) { Get-Content $log }
+            if ($p.ExitCode -ne 0) { throw "The smoke test failed with exit code $($p.ExitCode)" }
+          }
+          Get-ChildItem screenshots | Format-Table Name, Length
+          if (-not (Test-Path screenshots\popup.png)) { throw 'No popup screenshot was saved' }
+          Write-Host 'The app started, opened the popup, Settings and History, and quit cleanly, in light and dark.'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+
+      - name: Install Inno Setup if needed
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup did not install' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          & $env:ISCC "/DAppVersion=${{ steps.version.outputs.version }}" "/DSourceExe=$PWD\publish\Ballast.exe" "/DOutputDir=$PWD\dist" installer\Ballast.iss
+          if ($LASTEXITCODE) { throw "Inno Setup failed ($LASTEXITCODE)" }
+
+      - name: Install and uninstall silently
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\Ballast-Setup-*.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Setup exited with $($p.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Ballast\Ballast.exe'
+          if (-not (Test-Path $exe)) { throw "Ballast.exe was not installed at $exe" }
+          Write-Host "Installed: $exe"
+          $uninst = Join-Path $env:LOCALAPPDATA 'Programs\Ballast\unins000.exe'
+          $p = Start-Process $uninst -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Uninstall exited with $($p.ExitCode)" }
+          Start-Sleep -Seconds 3
+          if (Test-Path $exe) { throw 'Ballast.exe is still there after uninstalling' }
+          Write-Host 'Uninstalled cleanly.'
+
+      - name: Gather the files
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          Copy-Item publish\Ballast.exe "dist\Ballast-$v-x64.exe"
+          Get-ChildItem dist\*.exe | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          } | Set-Content dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ballast-${{ steps.version.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish the GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ballast-${{ needs.windows.outputs.version }}
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Ballast ${{ needs.windows.outputs.version }}" \
+            --generate-notes

@@ -4,3 +4,4 @@ nas/ballast-agent text eol=lf
 *.sh text eol=lf
 *.ps1 text eol=crlf
 *.ico binary
+*.iss text eol=crlf

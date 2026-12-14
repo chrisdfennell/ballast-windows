@@ -8,10 +8,12 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        var demo = args.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase));
+        var smoke = args.Any(a => a.Equals("--smoke-test", StringComparison.OrdinalIgnoreCase));
+        var demo = smoke || args.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase));
 
         // One copy per user: a second launch just opens the first one's popup.
-        using var mutex = new Mutex(true, demo ? @"Local\Ballast.Demo" : @"Local\Ballast", out var first);
+        var mutexName = smoke ? @"Local\Ballast.Smoke" : demo ? @"Local\Ballast.Demo" : @"Local\Ballast";
+        using var mutex = new Mutex(true, mutexName, out var first);
         if (!first)
         {
             SingleInstance.SignalFirst(demo);
@@ -26,7 +28,155 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Fatal error", e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Write("Background error", e.Exception); e.SetObserved(); };
 
+        if (smoke)
+        {
+            var dirIndex = Array.FindIndex(args, a => a.Equals("--screenshots", StringComparison.OrdinalIgnoreCase));
+            var dir = dirIndex >= 0 && dirIndex + 1 < args.Length ? args[dirIndex + 1] : null;
+            var suffix = Theme.Current().Dark ? "-dark" : "";
+            Environment.ExitCode = SmokeTest.Run(dir, suffix);
+            return;
+        }
+
         Application.Run(new TrayApp(demo));
+    }
+}
+
+/// <summary>
+/// Used by the build: starts the app on sample data, opens each window, then quits.
+/// With --screenshots DIR it also saves a PNG of each window there.
+/// The exit code is 0 when nothing threw, 1 otherwise. It touches no NAS and no registry.
+/// </summary>
+internal static class SmokeTest
+{
+    public static int Run(string? screenshotDir, string suffix)
+    {
+        var failures = 0;
+        Application.ThreadException += (_, e) => { failures++; Log.Write("Smoke test", e.Exception); };
+        if (screenshotDir is not null) Directory.CreateDirectory(screenshotDir);
+
+        TrayApp? app = null;
+        try
+        {
+            app = new TrayApp(demo: true);
+            var steps = new Queue<(string Name, Action Step)>();
+            void Shot(string name, Func<Form?> form)
+            {
+                if (screenshotDir is null) return;
+                steps.Enqueue(($"screenshot {name}", () =>
+                {
+                    var f = form() ?? throw new InvalidOperationException($"No {name} window to capture");
+                    Screenshot.Save(f, Path.Combine(screenshotDir, $"{name}{suffix}.png"));
+                }));
+            }
+
+            steps.Enqueue(("popup", () => app.ShowPopup()));
+            Shot("popup", () => { var p = Open<PopupForm>(); if (p is { Visible: false }) app.ShowPopup(); return Open<PopupForm>(); });
+            steps.Enqueue(("settings", () => app.ShowSettings()));
+            for (var i = 0; i < 6; i++)
+            {
+                var tab = i;
+                steps.Enqueue(($"settings tab {tab}", () => SelectTab(Open<SettingsForm>(), tab)));
+                Shot($"settings-{tab + 1}", () => TabCount(Open<SettingsForm>()) > tab ? Open<SettingsForm>() : null);
+            }
+            steps.Enqueue(("close settings", () => Open<SettingsForm>()?.Close()));
+            steps.Enqueue(("history", () => app.ShowHistory()));
+            Shot("history", () => Open<HistoryForm>());
+            steps.Enqueue(("popup again", () => app.ShowPopup()));
+            steps.Enqueue(("quit", () => app.Quit()));
+
+            var timer = new System.Windows.Forms.Timer { Interval = 1500 };
+            timer.Tick += (_, _) =>
+            {
+                if (steps.Count == 0) { timer.Stop(); return; }
+                var (name, step) = steps.Dequeue();
+                try { step(); }
+                catch (Exception e)
+                {
+                    // A settings tab that doesn't exist is not a failure; anything else is.
+                    if (!name.StartsWith("screenshot settings-")) failures++;
+                    Log.Write($"Smoke test: {name}", e);
+                }
+                if (steps.Count == 0) timer.Stop();
+            };
+            timer.Start();
+            Application.Run(app);
+        }
+        catch (Exception e)
+        {
+            failures++;
+            Log.Write("Smoke test: start", e);
+        }
+        return failures == 0 ? 0 : 1;
+    }
+
+    private static T? Open<T>() where T : Form => Application.OpenForms.OfType<T>().FirstOrDefault(f => !f.IsDisposed);
+
+    private static IEnumerable<Control> All(Control root)
+    {
+        foreach (Control c in root.Controls)
+        {
+            yield return c;
+            foreach (var d in All(c)) yield return d;
+        }
+    }
+
+    private static int TabCount(Form? f) => f is null ? 0 : All(f).OfType<TabControl>().FirstOrDefault()?.TabCount ?? 0;
+
+    private static void SelectTab(Form? f, int index)
+    {
+        var tabs = f is null ? null : All(f).OfType<TabControl>().FirstOrDefault();
+        if (tabs is not null && index < tabs.TabCount) tabs.SelectedIndex = index;
+    }
+}
+
+/// <summary>Saves a window as it looks on screen, falling back to drawing it off screen.</summary>
+internal static class Screenshot
+{
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out Rect value, int size);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    public static void Save(Form form, string path)
+    {
+        if (!form.Visible) form.Show();
+        var wasTopMost = form.TopMost;
+        form.TopMost = true;
+        form.Activate();
+        form.Refresh();
+        Application.DoEvents();
+        Thread.Sleep(400);
+        Application.DoEvents();
+
+        var bounds = form.Bounds;
+        // Leave out the invisible resize border that Windows 10 and 11 add around sizable windows.
+        if (DwmGetWindowAttribute(form.Handle, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out var r, System.Runtime.InteropServices.Marshal.SizeOf<Rect>()) == 0
+            && r.Right > r.Left && r.Bottom > r.Top)
+            bounds = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+
+        using var bmp = new Bitmap(bounds.Width, bounds.Height);
+        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+        if (IsBlank(bmp))
+        {
+            using var drawn = new Bitmap(form.Width, form.Height);
+            form.DrawToBitmap(drawn, new Rectangle(Point.Empty, form.Size));
+            drawn.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        else
+        {
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+        form.TopMost = wasTopMost;
+    }
+
+    private static bool IsBlank(Bitmap bmp)
+    {
+        var first = bmp.GetPixel(0, 0);
+        for (var y = 0; y < bmp.Height; y += 7)
+            for (var x = 0; x < bmp.Width; x += 7)
+                if (bmp.GetPixel(x, y) != first) return false;
+        return true;
     }
 }
 
