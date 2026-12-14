@@ -141,7 +141,7 @@ What the wizard does differently for each NAS, and what it can't do for you:
 
 ## Using it
 
-- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings and Quit.
+- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit.
 - Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
 - Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+Y history, Ctrl+, settings, Esc close.
 - The tray icon gets an amber or red dot when something that should be running isn't healthy.
