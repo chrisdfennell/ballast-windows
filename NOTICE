@@ -1,0 +1,19 @@
+Ballast for Windows
+
+A port of Ballast (https://github.com/bryanmanio/ballast) by Bryan Manio,
+based on commit c368df18e50fe65d2dc8dded8e75da8434a07791 (26 November 2026).
+
+Ballast is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License, version 3, as published by the Free
+Software Foundation. This port is distributed under the same terms; see LICENSE.
+
+Changes from the original (December 2026):
+- The Swift app was rewritten in C# for Windows (.NET 8, Windows Forms).
+- nas/ballast-agent finds Docker on QNAP, Asustor, Unraid, TrueNAS SCALE,
+  OpenMediaVault and plain Linux, and can be piped over SSH with `sh -s`.
+- nas/deploy.ps1 and nas/deploy-key.ps1 are new PowerShell counterparts of
+  deploy.sh and deploy-key.sh. The .sh originals are kept unchanged.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for details.

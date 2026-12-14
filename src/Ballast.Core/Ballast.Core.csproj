@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <RootNamespace>Ballast.Core</RootNamespace>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The NAS-side scripts, embedded so the app can send the agent with each call (Inline mode). -->
+    <EmbeddedResource Include="..\..\nas\ballast-agent" LogicalName="Ballast.Core.nas.ballast-agent" />
+    <EmbeddedResource Include="..\..\nas\install.sh" LogicalName="Ballast.Core.nas.install.sh" />
+    <EmbeddedResource Include="..\..\nas\install-key.sh" LogicalName="Ballast.Core.nas.install-key.sh" />
+  </ItemGroup>
+</Project>

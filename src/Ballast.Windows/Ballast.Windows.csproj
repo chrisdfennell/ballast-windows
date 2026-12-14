@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    A plain SDK project with a framework reference, rather than UseWindowsForms,
+    so it also builds on Linux/macOS build machines (EnableWindowsTargeting).
+    It builds the same way on Windows with the .NET 8 SDK.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <RootNamespace>Ballast.Windows</RootNamespace>
+    <AssemblyName>Ballast</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>ballast.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Product>Ballast for Windows</Product>
+    <Description>Docker containers on your NAS, from the Windows system tray.</Description>
+    <Copyright>Ballast by Bryan Manio; Windows port. GPL-3.0.</Copyright>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WindowsForms" />
+    <Using Include="System.Drawing" />
+    <Using Include="System.Windows.Forms" />
+    <Using Include="Ballast.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Ballast.Core\Ballast.Core.csproj" />
+    <EmbeddedResource Include="ballast.ico" LogicalName="Ballast.Windows.ballast.ico" />
+  </ItemGroup>
+</Project>

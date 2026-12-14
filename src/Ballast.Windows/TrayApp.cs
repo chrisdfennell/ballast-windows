@@ -1,0 +1,353 @@
+// Ballast for Windows — GPL-3.0.
+
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+
+namespace Ballast.Windows;
+
+/// <summary>The tray icon, the refresh loop and the windows hanging off them.</summary>
+internal sealed class TrayApp : ApplicationContext, IExitNotifier
+{
+    public bool Demo { get; }
+    public AppSettings Settings { get; }
+    public ContainerStore Store { get; }
+
+    private readonly NotifyIcon _tray;
+    private readonly System.Windows.Forms.Timer _poll = new();
+    private readonly HotkeyWindow _hotkey = new();
+    private readonly Control _ui = new();
+    private readonly EventWaitHandle _showSignal;
+    private readonly RegistryClient? _registry;
+    private PopupForm? _popup;
+    private SettingsForm? _settingsForm;
+    private HistoryForm? _historyForm;
+    private Icon? _currentIcon;
+    private (ServiceStatus? Status, int Problems, bool Busy, int Size) _iconKey = (null, -1, false, 0);
+    private bool _quitting;
+    private DateTime _popupClosedAt;
+
+    public TrayApp(bool demo)
+    {
+        Demo = demo;
+        _ = _ui.Handle; // a hidden window to marshal background signals onto the UI thread
+
+        var dir = AppSettings.DefaultDirectory(demo);
+        Settings = AppSettings.Load(Path.Combine(dir, "settings.json"));
+        if (demo && !Settings.IsConfigured)
+        {
+            Settings.SshDestination = "demo@nas.local";
+            Settings.HasCompletedOnboarding = true;
+        }
+
+        IImageRegistry registry;
+        if (demo) registry = new DemoImageRegistry();
+        else registry = _registry = new RegistryClient();
+
+        Store = new ContainerStore(
+            Settings,
+            demo ? _ => new DemoContainerSource() : ContainerStore.SshSourceFor,
+            historyStore: new FileDowntimeHistoryStore(Path.Combine(dir, "history.json")),
+            notifier: this,
+            registry: registry,
+            requiresSshConfiguration: !demo);
+        Store.Changed += (_, _) => OnStoreChanged();
+
+        _tray = new NotifyIcon { Text = "Ballast", Visible = true };
+        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
+        _tray.BalloonTipClicked += (_, _) => ShowPopup();
+        _tray.ContextMenuStrip = BuildTrayMenu();
+        UpdateTrayIcon();
+
+        _poll.Tick += async (_, _) => await PollAsync();
+        _poll.Interval = 1000;
+        _poll.Start();
+
+        _hotkey.Pressed += (_, _) => TogglePopup();
+        ApplyHotkey();
+        ApplyStartWithWindows();
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+        _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, SingleInstance.EventName(demo));
+        var waiter = new Thread(() =>
+        {
+            while (_showSignal.WaitOne())
+            {
+                if (_quitting) return;
+                try { _ui.BeginInvoke(ShowPopup); } catch { return; }
+            }
+        }) { IsBackground = true, Name = "Ballast show signal" };
+        waiter.Start();
+
+        _ = Store.RefreshAsync();
+        if (!Settings.IsConfigured || !Settings.HasCompletedOnboarding)
+            _ui.BeginInvoke(() => ShowSettings(firstRun: true));
+    }
+
+    private ContextMenuStrip BuildTrayMenu()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Open Ballast", null, (_, _) => ShowPopup()).Font = new Font(menu.Font, FontStyle.Bold);
+        menu.Items.Add("Refresh now", null, async (_, _) => await Store.RefreshNowAsync());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("History…", null, (_, _) => ShowHistory());
+        menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Demo ? "Quit Ballast (demo)" : "Quit Ballast", null, (_, _) => Quit());
+        return menu;
+    }
+
+    // ---- Refresh loop ----
+
+    private DateTimeOffset _nextPoll = DateTimeOffset.MinValue;
+
+    private async Task PollAsync()
+    {
+        if (!Settings.AutoRefreshEnabled && _popup is not { Visible: true }) return;
+        if (DateTimeOffset.Now < _nextPoll) return;
+        // With the popup open, refresh at least every 10s so what you're looking at is current.
+        var interval = Store.CurrentPollInterval;
+        if (_popup is { Visible: true } && interval > TimeSpan.FromSeconds(10)) interval = TimeSpan.FromSeconds(10);
+        _nextPoll = DateTimeOffset.Now + interval;
+        await Store.RefreshAsync();
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        // After sleep the network takes a moment; refresh soon rather than wait out the interval.
+        if (e.Mode == PowerModes.Resume) _nextPoll = DateTimeOffset.Now + TimeSpan.FromSeconds(5);
+    }
+
+    private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category != UserPreferenceCategory.General) return;
+        _ui.BeginInvoke(() =>
+        {
+            _iconKey = (null, -1, false, 0);
+            UpdateTrayIcon();
+            _popup?.ApplyTheme();
+        });
+    }
+
+    private void OnStoreChanged()
+    {
+        UpdateTrayIcon();
+        _popup?.Render();
+        _historyForm?.Reload();
+    }
+
+    private void UpdateTrayIcon()
+    {
+        ServiceStatus? status = Store.LastRefresh is null && Store.LastError is null ? null : Store.OverallStatus;
+        if (Store.LastError is { Kind: BallastErrorKind.NotConfigured }) status = null;
+        var size = SystemInformation.SmallIconSize.Width;
+        var key = (status, Store.ProblemCount, Store.IsRefreshing && Store.LastRefresh is null, size);
+        if (key != _iconKey)
+        {
+            _iconKey = key;
+            var icon = TrayIconRenderer.Render(status, Store.ProblemCount, key.Item3, size);
+            _tray.Icon = icon;
+            _currentIcon?.Dispose();
+            _currentIcon = icon;
+        }
+        _tray.Text = Truncate(TrayTooltip(), 127);
+    }
+
+    private string TrayTooltip()
+    {
+        if (Demo) return "Ballast (demo): " + Summary();
+        return "Ballast: " + Summary();
+    }
+
+    public string Summary()
+    {
+        if (Store.LastError is { Kind: BallastErrorKind.NotConfigured }) return "Not set up yet";
+        if (Store.LastRefresh is null) return "Connecting…";
+        if (!Store.DataIsFresh) return Store.LastError?.Title ?? "Can't reach the NAS";
+        var running = Store.ActiveContainers.Count;
+        var problems = Store.ProblemCount;
+        var text = problems switch
+        {
+            0 => $"{running} running, all healthy",
+            1 => $"{running} running, 1 needs attention",
+            _ => $"{running} running, {problems} need attention",
+        };
+        var updates = Store.AvailableUpdateCount;
+        if (updates > 0) text += updates == 1 ? ", 1 update" : $", {updates} updates";
+        return text;
+    }
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
+    // ---- Windows ----
+
+    public void TogglePopup()
+    {
+        if (_popup is { Visible: true }) { _popup.Hide(); return; }
+        // A click on the tray icon first deactivates (and hides) the popup; don't reopen it at once.
+        if ((DateTime.Now - _popupClosedAt).TotalMilliseconds < 300) return;
+        ShowPopup();
+    }
+
+    public void ShowPopup()
+    {
+        if (_popup is null || _popup.IsDisposed)
+        {
+            _popup = new PopupForm(this);
+            _popup.VisibleChanged += (_, _) => { if (_popup is { Visible: false }) _popupClosedAt = DateTime.Now; };
+        }
+        _popup.ShowNearTray();
+        if (Store.LastRefresh is null || DateTimeOffset.Now - Store.LastRefresh > TimeSpan.FromSeconds(10))
+            _ = Store.RefreshAsync();
+    }
+
+    public void ShowSettings(bool firstRun = false)
+    {
+        _popup?.Hide();
+        if (_settingsForm is { IsDisposed: false })
+        {
+            _settingsForm.Activate();
+            return;
+        }
+        _settingsForm = new SettingsForm(this, firstRun);
+        _settingsForm.FormClosed += (_, _) => _settingsForm = null;
+        _settingsForm.Show();
+        _settingsForm.Activate();
+    }
+
+    public void ShowHistory()
+    {
+        _popup?.Hide();
+        if (_historyForm is { IsDisposed: false })
+        {
+            _historyForm.Activate();
+            return;
+        }
+        _historyForm = new HistoryForm(this);
+        _historyForm.FormClosed += (_, _) => _historyForm = null;
+        _historyForm.Show();
+        _historyForm.Activate();
+    }
+
+    /// <summary>Called by the Settings window after saving.</summary>
+    public void SettingsChanged()
+    {
+        ApplyHotkey();
+        ApplyStartWithWindows();
+        _nextPoll = DateTimeOffset.MinValue;
+        _iconKey = (null, -1, false, 0);
+        _ = Store.RefreshNowAsync();
+        OnStoreChanged();
+    }
+
+    private void ApplyHotkey()
+    {
+        if (!_hotkey.Register(Settings.Hotkey) && !string.IsNullOrWhiteSpace(Settings.Hotkey))
+            _tray.ShowBalloonTip(4000, "Ballast", $"The shortcut {Settings.Hotkey} is taken by another app. Pick another in Settings.", ToolTipIcon.Warning);
+    }
+
+    private void ApplyStartWithWindows()
+    {
+        if (Demo) return;
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            if (Settings.StartWithWindows) key.SetValue("Ballast", $"\"{Environment.ProcessPath}\"");
+            else if (key.GetValue("Ballast") is not null) key.DeleteValue("Ballast");
+        }
+        catch (Exception e)
+        {
+            Log.Write("Start with Windows", e);
+        }
+    }
+
+    // ---- Notifications ----
+
+    public void Post(IReadOnlyList<DowntimeEvent> events)
+    {
+        if (!Settings.NotifyOnUnexpectedExit) return;
+        var wanted = events.Where(e => e.IsNotifiable && !Settings.MutedContainers.Contains(e.ContainerName)).ToList();
+        if (wanted.Count == 0) return;
+        var now = DateTimeOffset.Now;
+        var title = wanted.Count == 1 ? $"{wanted[0].ContainerName} stopped" : $"{wanted.Count} containers stopped";
+        var body = wanted.Count == 1 ? wanted[0].NotificationBody(now) : string.Join(", ", wanted.Select(e => e.ContainerName));
+        _tray.ShowBalloonTip(8000, title, Truncate(body, 250), ToolTipIcon.Warning);
+    }
+
+    // ---- Shutdown ----
+
+    public void Quit()
+    {
+        _quitting = true;
+        _poll.Stop();
+        _hotkey.Dispose();
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        _tray.Visible = false;
+        _tray.Dispose();
+        _popup?.Dispose();
+        _settingsForm?.Dispose();
+        _historyForm?.Dispose();
+        _registry?.Dispose();
+        _showSignal.Set();
+        ExitThread();
+    }
+}
+
+/// <summary>A system-wide shortcut, via RegisterHotKey.</summary>
+internal sealed class HotkeyWindow : NativeWindow, IDisposable
+{
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private const int WM_HOTKEY = 0x0312;
+    private const int Id = 0xB0A1;
+    private bool _registered;
+
+    public event EventHandler? Pressed;
+
+    public HotkeyWindow() => CreateHandle(new CreateParams());
+
+    /// <summary>Parses "Ctrl+Alt+B" style text. Returns false only if Windows refused it.</summary>
+    public bool Register(string? text)
+    {
+        if (_registered) { UnregisterHotKey(Handle, Id); _registered = false; }
+        if (!TryParse(text, out var mods, out var key)) return true;
+        _registered = RegisterHotKey(Handle, Id, mods | 0x4000 /* MOD_NOREPEAT */, (uint)key);
+        return _registered;
+    }
+
+    public static bool TryParse(string? text, out uint modifiers, out Keys key)
+    {
+        modifiers = 0;
+        key = Keys.None;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        foreach (var raw in text.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            switch (raw.ToLowerInvariant())
+            {
+                case "ctrl" or "control": modifiers |= 0x2; break;
+                case "alt": modifiers |= 0x1; break;
+                case "shift": modifiers |= 0x4; break;
+                case "win" or "windows": modifiers |= 0x8; break;
+                default:
+                    if (raw.Length == 1 && char.IsLetterOrDigit(raw[0])) key = (Keys)char.ToUpperInvariant(raw[0]);
+                    else if (!Enum.TryParse(raw, true, out key)) return false;
+                    break;
+            }
+        }
+        return modifiers != 0 && key != Keys.None;
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_HOTKEY && m.WParam == Id) Pressed?.Invoke(this, EventArgs.Empty);
+        base.WndProc(ref m);
+    }
+
+    public void Dispose()
+    {
+        if (_registered) UnregisterHotKey(Handle, Id);
+        DestroyHandle();
+    }
+}
