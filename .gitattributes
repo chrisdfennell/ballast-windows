@@ -1,0 +1,6 @@
+* text=auto
+# Scripts that run on the NAS must keep Unix line endings.
+nas/ballast-agent text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.ico binary
