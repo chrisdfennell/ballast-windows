@@ -214,6 +214,16 @@ public class SshArgumentTests
         Assert.Equal(AgentMode.Inline, s.AgentMode);
         Assert.False(s.UseSudo);
     }
+
+    [Theory]
+    [InlineData("admin@qnap.local", "qnap.local")]
+    [InlineData("nas-from-ssh-config", "nas-from-ssh-config")]
+    // What setup saves when SSH isn't on port 22: the port belongs to SSH, not to the links.
+    [InlineData("ssh://admin@qnap.local:2222", "qnap.local")]
+    [InlineData("ssh://admin@192.168.1.20:2222", "192.168.1.20")]
+    [InlineData("ssh://admin@[fd00::5]:2222", "[fd00::5]")]
+    public void LinksUseTheHostOfTheDestination(string destination, string host) =>
+        Assert.Equal(host, new AppSettings { SshDestination = destination }.EffectiveLanHost);
 }
 
 public class DowntimeTests
