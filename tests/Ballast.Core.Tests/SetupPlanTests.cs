@@ -50,8 +50,18 @@ public class SetupPlanTests
         else
             Assert.Equal(NoSudo, plan.SudoRefusedText);
 
+        // "SSH with a password isn't allowed" names this NAS's own setting, never another NAS's menu.
+        Assert.False(string.IsNullOrWhiteSpace(plan.SshNotAllowedText));
+        if (type == NasType.Qnap) Assert.Contains("Edit Access Permission", plan.SshNotAllowedText);
+        else Assert.DoesNotContain("QTS", plan.SshNotAllowedText);
+        if (type == NasType.TrueNas)
+        {
+            Assert.Contains("Allow Password Authentication", plan.SshNotAllowedText);
+            Assert.Contains(plan.Checklist, line => line.Contains("password", StringComparison.OrdinalIgnoreCase));
+        }
+
         // American English: a setting is turned on, never "ticked".
-        Assert.All(plan.Checklist.Append(plan.PasteLocation ?? "").Append(plan.SudoRefusedText),
+        Assert.All(plan.Checklist.Append(plan.PasteLocation ?? "").Append(plan.SudoRefusedText).Append(plan.SshNotAllowedText),
             text => Assert.DoesNotMatch(@"(?i)\b(un)?tick(s|ed|ing)?\b", text));
     }
 

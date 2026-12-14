@@ -75,6 +75,7 @@ public sealed class SetupRunnerTests
         Assert.Same(Docker, result.Check);
         Assert.Equal(23, result.ContainerCount);
         Assert.Same(result.Settings, Assert.Single(_checked)); // what was checked is what comes back
+        Assert.Equal(1, nas.SignIns);
 
         // A copy: everything setup doesn't decide is kept, and the settings in use are untouched.
         Assert.Equal("Ctrl+Alt+N", result.Settings.Hotkey);
@@ -189,11 +190,24 @@ public sealed class SetupRunnerTests
 
         Assert.Equal(SetupErrorKind.HostKeyChanged, e.Kind);
         Assert.Contains("This isn't the NAS this PC knew as nas", e.Message);
+        // The way forward for a NAS that was reset, which Ballast itself never takes.
+        Assert.Contains("ssh-keygen -R nas", e.Details);
         Assert.Empty(_asked); // a changed key is never a question
         Assert.Empty(_local.Trusted);
         Assert.Empty(nas.Commands);
         Assert.Empty(_checked);
         Assert.Equal((SetupStep.SignIn, StepState.Failed, e.Message), _progress[^1]);
+    }
+
+    [Fact]
+    public async Task ChangedHost_OnAnotherPort_NamesItsKnownHostsEntry()
+    {
+        _local = new FakeLocalSsh { Status = HostKeyStatus.Changed };
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => Run(new FakeNasConnector(), NasType.Qnap, port: 2222));
+
+        Assert.Equal(SetupErrorKind.HostKeyChanged, e.Kind);
+        Assert.Contains("ssh-keygen -R \"[nas]:2222\"", e.Details);
     }
 
     [Fact]
@@ -331,7 +345,40 @@ public sealed class SetupRunnerTests
         Assert.Empty(_checked);
     }
 
+    [Fact]
+    public async Task RootOwnedKey_SignsInAgain_AsTheSshdRestartMayEndTheSession()
+    {
+        var nas = new FakeNasConnector { SshdRestartEndsSessions = true };
+
+        var result = await Run(nas, NasType.Synology, user: "chris");
+
+        Assert.Equal(2, nas.SignIns);
+        Assert.Single(_asked); // the second sign-in finds the NAS trusted
+        Assert.Contains(nas.Commands, c => c.Command.Contains("sudo -S -p '' sh install.sh"));
+        Assert.Equal(AgentMode.Installed, result.Settings.AgentMode);
+        Assert.True(nas.Disposed);
+    }
+
     // ---- sudo with the password ----
+
+    [Fact]
+    public async Task Cancel_LetsARootScriptFinish_ThenStops()
+    {
+        using var cts = new CancellationTokenSource();
+        var nas = new FakeNasConnector
+        {
+            Delay = TimeSpan.FromMilliseconds(20),
+            Respond = (command, _) => { if (command.Contains("install-key.sh")) cts.Cancel(); return null; },
+        };
+
+        var e = await Fails(nas, NasType.Synology, cts.Token);
+
+        Assert.Equal(SetupErrorKind.Canceled, e.Kind);
+        // install-key.sh rewrites sshd_config: stopping it halfway could leave a NAS without SSH.
+        Assert.Contains(nas.Completed, c => c.Contains("install-key.sh"));
+        Assert.DoesNotContain(nas.Commands, c => c.Command.Contains("install.sh;"));
+        Assert.Empty(_checked);
+    }
 
     [Theory]
     [InlineData("Sorry, try again.\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n", SetupErrorKind.SudoRefused)]
@@ -456,6 +503,20 @@ public sealed class SetupRunnerTests
         Assert.Empty(_checked);
     }
 
+    [Theory]
+    [InlineData(NasType.Qnap)]
+    [InlineData(NasType.TrueNas)]
+    [InlineData(NasType.Synology)]
+    public async Task SshNotAllowed_SaysWhereThisNasAllowsIt(NasType type)
+    {
+        var e = await Fails(new Throwing(new SetupException(SetupErrorKind.SshNotAllowed, "Not allowed.", "SshAuthenticationException: (publickey)")), type);
+
+        Assert.Equal(SetupErrorKind.SshNotAllowed, e.Kind);
+        Assert.Equal(SetupPlan.For(type).SshNotAllowedText, e.Message);
+        Assert.Equal("SshAuthenticationException: (publickey)", e.Details);
+        Assert.Equal((SetupStep.SignIn, StepState.Failed, e.Message), _progress[^1]);
+    }
+
     [Fact]
     public async Task Canceled_DisposesSession()
     {
@@ -494,6 +555,8 @@ public sealed class SetupRunnerTests
     [InlineData("nas.local", 22, "admin", "")]
     [InlineData("nas.local", 0, "admin", "pw")]
     [InlineData("nas.local", 65536, "admin", "pw")]
+    // ssh://a@b@nas:2222 is read back differently by OpenSSH and by .NET's Uri.
+    [InlineData("nas.local", 2222, "first.last@example.com", "pw")]
     public async Task Validate_RejectsBadInput(string host, int port, string user, string password)
     {
         var request = new SetupRequest(NasType.Synology, host, port, user, password);
@@ -515,6 +578,10 @@ public sealed class SetupRunnerTests
     [InlineData("fd00::5", 22, "first.last@example.com", "-")]
     public void Validate_AcceptsPlainInput(string host, int port, string user, string password) =>
         Assert.Null(SetupRunner.Validate(new SetupRequest(NasType.Qnap, host, port, user, password)));
+
+    [Fact]
+    public void Validate_AtInUserName_SaysItNeedsPort22() =>
+        Assert.Contains("@", SetupRunner.Validate(new SetupRequest(NasType.Qnap, "nas", 2222, "a@b", "pw")));
 
     // ---- which thread the window hears on ----
 

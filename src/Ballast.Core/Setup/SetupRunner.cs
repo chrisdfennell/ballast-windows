@@ -54,6 +54,9 @@ public sealed class SetupRunner(
         if (r.User.Length == 0) return "Enter the user name you sign in to the NAS with.";
         if (!UserName.IsMatch(r.User) || r.User.StartsWith('-'))
             return "That user name has characters Ballast can't use. Use letters, digits, dots, dashes and underscores.";
+        // ssh://a@b@nas:2222 reads differently to OpenSSH and to .NET's Uri.
+        if (r.Port != 22 && r.User.Contains('@'))
+            return "A user name with @ only works on SSH port 22. Use port 22, or an account without @.";
         return r.Password.Length == 0 ? "Enter that user's password." : null;
     }
 
@@ -68,14 +71,14 @@ public sealed class SetupRunner(
         void Start(SetupStep next) { step = next; Report(StepState.Running); }
 
         // No ConfigureAwait(false) below: the reports and questions are promised on the caller's context.
+        INasSession? session = null;
         try
         {
             if (Validate(r) is { } problem) throw new SetupException(SetupErrorKind.BadInput, problem);
             var plan = SetupPlan.For(r.Nas);
 
             Start(SetupStep.SignIn);
-            await using var session = await nas.ConnectAsync(r.Host, r.Port, r.User, r.Password,
-                await local.KnownKeyTypesAsync(r.Host, r.Port, ct), key => AcceptHostKeyAsync(r, key, ct), ct);
+            session = await SignInAsync(r, ct);
             Report(StepState.Done);
 
             Start(SetupStep.Key);
@@ -95,6 +98,12 @@ public sealed class SetupRunner(
                     await RunWithSudoAsync(session, r, plan,
                         new() { ["install-key.sh"] = BundledAgent.KeyInstaller(), ["key.pub"] = publicKey },
                         dir => $"sh install-key.sh {r.User} {dir}/key.pub", CouldNotAddKey, ct);
+                    // install-key.sh may have restarted sshd, which on some NAS (DSM) ends the sessions it had.
+                    // A new one, with the password this run already has, for the steps after it.
+                    var old = session;
+                    session = null;
+                    await old.DisposeAsync();
+                    session = await SignInAsync(r, ct);
                     break;
                 default:
                     if (!await ConfirmKeyPasted(publicKey)) throw new OperationCanceledException();
@@ -135,9 +144,14 @@ public sealed class SetupRunner(
         }
         catch (Exception e)
         {
-            // The session is closed by now. Whatever went wrong leaves as one kind of error, with the password taken out.
+            // Whatever went wrong leaves as one kind of error, with the password taken out.
             var failure = e switch
             {
+                // The connector can't know where this kind of NAS allows a password over SSH; the plan does.
+                SetupException { Kind: SetupErrorKind.SshNotAllowed } s =>
+                    new SetupException(s.Kind, SetupPlan.For(r.Nas).SshNotAllowedText, SetupScripts.Redact(s.Details, r.Password)),
+                SetupException { Kind: SetupErrorKind.HostKeyChanged } s =>
+                    new SetupException(s.Kind, s.Message, SetupScripts.Redact($"{s.Details}\n\n{ForgetOldKey(r)}".Trim(), r.Password)),
                 SetupException s => new SetupException(s.Kind, s.Message, SetupScripts.Redact(s.Details, r.Password)),
                 OperationCanceledException => new SetupException(SetupErrorKind.Canceled, "Setup was canceled."),
                 _ => new SetupException(SetupErrorKind.Other, "Setup ran into a problem it didn't expect.",
@@ -146,6 +160,23 @@ public sealed class SetupRunner(
             Report(StepState.Failed, failure.Message);
             throw failure;
         }
+        finally
+        {
+            if (session is not null) await session.DisposeAsync();
+        }
+    }
+
+    private async Task<INasSession> SignInAsync(SetupRequest r, CancellationToken ct) =>
+        await nas.ConnectAsync(r.Host, r.Port, r.User, r.Password,
+            await local.KnownKeyTypesAsync(r.Host, r.Port, ct), key => AcceptHostKeyAsync(r, key, ct), ct);
+
+    /// <summary>The way forward after a NAS was reset, for the user to take: Ballast never removes a known_hosts entry.</summary>
+    private static string ForgetOldKey(SetupRequest r)
+    {
+        var name = LocalSsh.KnownHostsName(r.Host, r.Port);
+        return "If you reset or reinstalled this NAS, a new fingerprint is expected. Remove the old one with this command " +
+            "in a terminal, then run setup again. If you didn't, leave it: something else may be answering at this address.\n" +
+            $"    ssh-keygen -R {(name.StartsWith('[') ? $"\"{name}\"" : name)}";
     }
 
     private const string CouldNotAddKey = "Couldn't add the key to the NAS.";
@@ -176,7 +207,9 @@ public sealed class SetupRunner(
         Dictionary<string, string> files, Func<string, string> command, string failed, CancellationToken ct)
     {
         var dir = SetupScripts.NewStagingDir();
-        var ran = await session.RunAsync(SetupScripts.StageAndRunWithSudo(dir, files, command(dir)), r.Password + "\n", ct);
+        // Never stopped halfway: install-key.sh rewrites sshd_config, and a cut there can leave the NAS without SSH.
+        var ran = await session.RunAsync(SetupScripts.StageAndRunWithSudo(dir, files, command(dir)), r.Password + "\n", CancellationToken.None);
+        ct.ThrowIfCancellationRequested();
         if (ran.Exit == 0) return;
 
         var said = ran.Err.ToLowerInvariant();

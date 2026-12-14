@@ -61,7 +61,7 @@ public sealed class SshNetConnector : INasConnector
         {
             Close(client, methods);
             throw sameKey ? Map(e, host) : new SetupException(SetupErrorKind.HostKeyMismatch,
-                $"{host} showed a different fingerprint the second time Ballast connected, so setup stopped. Try again.");
+                $"{host} showed a different fingerprint the second time Ballast connected, so setup stopped. If this happens again, something else on your network may be answering in your NAS's place.");
         }
         return new Session(client, methods, host);
     }
@@ -105,7 +105,8 @@ public sealed class SshNetConnector : INasConnector
     {
         var details = $"{e.GetType().Name}: {e.Message}";
         var notAllowed = new SetupException(SetupErrorKind.SshNotAllowed,
-            $"SSH sign-in with a password isn't allowed for this account on {host}. Allow it in the NAS's settings (QTS: Telnet / SSH > Edit Access Permission), then try again.",
+            // The runner puts in where this kind of NAS allows it (SetupPlan.SshNotAllowedText).
+            $"SSH sign-in with a password isn't allowed for this account on {host}.",
             details);
         return e switch
         {
@@ -152,6 +153,8 @@ public sealed class SshNetConnector : INasConnector
                     var input = string.IsNullOrEmpty(stdin) ? null : new UTF8Encoding(false).GetBytes(stdin);
                     using var run = client.CreateCommand(input is null ? WithNoInput(command) : command);
                     var ended = run.ExecuteAsync(ct);
+                    // Not awaited when writing the input is canceled: its own error then mustn't surface as unobserved.
+                    _ = ended.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
                     if (input is not null)
                     {
                         try

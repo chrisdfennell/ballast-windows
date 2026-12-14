@@ -72,6 +72,7 @@ public class SshNetConnectorTests
 
         Assert.Equal(SetupErrorKind.SshNotAllowed, e.Kind);
         Assert.Contains("qnap.local", e.Message);
+        Assert.DoesNotContain("QTS", e.Message); // the runner puts in where this NAS allows it
         Assert.Contains("(publickey)", e.Details);
     }
 

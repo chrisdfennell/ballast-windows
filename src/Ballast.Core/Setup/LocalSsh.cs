@@ -131,7 +131,7 @@ public sealed class LocalSsh(string home) : ILocalSsh
                 throw new SetupException(SetupErrorKind.Unreachable, $"Couldn't read {host}'s fingerprint (no answer on port {port}).", details);
             }
             throw new SetupException(SetupErrorKind.HostKeyMismatch,
-                $"A second check of {host} showed a different fingerprint than at sign-in, so this PC doesn't trust it yet. Try again.",
+                $"A second check of {host} showed a different fingerprint than at sign-in, so this PC doesn't trust it. If this happens again, something else on your network may be answering in your NAS's place.",
                 scan.Stderr.Trim());
         }
 

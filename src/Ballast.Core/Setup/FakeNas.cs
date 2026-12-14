@@ -25,8 +25,17 @@ public sealed class FakeNasConnector(bool wrongPassword = false) : INasConnector
     /// <summary>Answers a command in place of the built-in answer; null leaves it to the built-in one.</summary>
     public Func<string, string?, (int Exit, string Out, string Err)?>? Respond { get; init; }
 
+    /// <summary>True when install-key.sh's sshd restart ends the session it ran in, as DSM's may.</summary>
+    public bool SshdRestartEndsSessions { get; init; }
+
     /// <summary>Every command sent so far, with what it got as standard input.</summary>
     public List<(string Command, string? Stdin)> Commands { get; } = [];
+
+    /// <summary>Every command that ran to its end, in order.</summary>
+    public List<string> Completed { get; } = [];
+
+    /// <summary>How many times the password was accepted.</summary>
+    public int SignIns { get; private set; }
 
     /// <summary>The key types the last sign-in asked for first.</summary>
     public IReadOnlyList<string> PreferredHostKeyTypes { get; private set; } = [];
@@ -42,14 +51,20 @@ public sealed class FakeNasConnector(bool wrongPassword = false) : INasConnector
         // The host key comes before the password, as in a real sign-in.
         if (!await acceptHostKey(HostKey)) throw INasConnector.HostKeyRejected(host);
         if (wrongPassword) throw INasConnector.WrongPassword();
+        SignIns++;
         Disposed = false;
         return new Session(this);
     }
 
     private sealed class Session(FakeNasConnector nas) : INasSession
     {
+        private bool _ended;
+
         public async Task<(int Exit, string Out, string Err)> RunAsync(string command, string? stdin, CancellationToken ct)
         {
+            if (_ended)
+                throw new SetupException(SetupErrorKind.Other, "The SSH connection to the NAS failed.",
+                    "SshConnectionException: An established connection was aborted by the server.");
             nas.Commands.Add((command, stdin));
             var answer = nas.Respond?.Invoke(command, stdin) ?? command switch
             {
@@ -60,6 +75,8 @@ public sealed class FakeNasConnector(bool wrongPassword = false) : INasConnector
             };
             // After the answer is picked, so a test can cancel from inside Respond, in the middle of a command.
             await Task.Delay(nas.Delay, ct);
+            nas.Completed.Add(command);
+            _ended = nas.SshdRestartEndsSessions && command.Contains("install-key.sh");
             return answer;
         }
 
