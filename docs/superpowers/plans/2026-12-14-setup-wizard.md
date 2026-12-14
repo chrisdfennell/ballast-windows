@@ -209,3 +209,9 @@
 - [ ] **Step 1:** Update README; `python ...` not needed: check American English by eye.
 - [ ] **Step 2:** Publish (`dotnet publish` as in `build.yml`), run against Chris's QNAP (Fennell-NAS) with him at the keyboard for the password: full run, then a re-run (no trust page, `authorized_keys` has the key once: check with `grep -c ballast ~/.ssh/authorized_keys` over the new key sign-in). Confirms QNAP's text menu doesn't interfere with SSH.NET exec.
 - [ ] **Step 3:** Commit `Document the setup wizard`.
+
+**Added on Chris's word (2026-12-14): screenshots in the README.**
+- README "Screenshots" section shows the wizard, from the `screenshots` branch like the others: Which NAS? (`setup-2.png`), Get it ready (`setup-3.png`), Setting up (`setup-6.png`) and Done (`setup-7.png`), each with a plain alt text; the "Set up" section leads with one wizard picture too.
+- Fix the old `settings-1.png` alt text to match the tidied Connection tab.
+- `build.yml`: next to the `popup.png` check, also fail when `setup-1.png` is missing, so the README never points at a picture CI didn't make. CI already copies every `*.png` to the branch, so nothing else changes there.
+- The pictures appear once a build is started by hand (Actions > Build > Run workflow) on main, or on a release tag. Say so in the hand-off.
