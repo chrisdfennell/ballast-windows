@@ -40,6 +40,8 @@ jobs:
     name: Windows build, installer and checks
     runs-on: windows-latest
     needs: test
+    permissions:
+      contents: write # only to update the screenshots branch
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -111,6 +113,27 @@ jobs:
           name: screenshots
           path: screenshots/*.png
           if-no-files-found: error
+
+      # The README shows these, so they always match the current main branch.
+      - name: Publish the screenshots to the screenshots branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'screenshots-branch'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Copy-Item screenshots\*.png $dir
+          Set-Content (Join-Path $dir 'README.md') "Screenshots of Ballast for Windows, taken by the Build workflow from commit $env:GITHUB_SHA. This branch is replaced on every build of main."
+          Push-Location $dir
+          git init -q -b screenshots
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -q -m "Screenshots from $($env:GITHUB_SHA.Substring(0,7))"
+          git push -q --force "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" HEAD:screenshots
+          if ($LASTEXITCODE) { throw 'Could not push the screenshots branch' }
+          Pop-Location
 
       - name: Install Inno Setup if needed
         shell: pwsh
