@@ -23,7 +23,13 @@ public interface ILocalSsh
 
     Task<HostKeyStatus> CheckHostAsync(string host, int port, HostKeyInfo key, CancellationToken ct);
 
-    /// <summary>Scans the host's keys, checks <paramref name="seen"/> is one of them, and adds them to known_hosts.</summary>
+    /// <summary>
+    /// The key types known_hosts lists for the host (such as <c>ssh-ed25519</c>), in file order, each once;
+    /// empty when it lists none. Asking the NAS for one of these first is what keeps a known NAS from looking changed.
+    /// </summary>
+    Task<IReadOnlyList<string>> KnownKeyTypesAsync(string host, int port, CancellationToken ct);
+
+    /// <summary>Scans the host's keys, checks <paramref name="seen"/> is one of them, and adds that one key to known_hosts.</summary>
     Task TrustHostAsync(string host, int port, HostKeyInfo seen, CancellationToken ct);
 }
 
@@ -77,15 +83,19 @@ public sealed class LocalSsh(string home) : ILocalSsh
         // Reading the key with an empty passphrase proves ssh.exe can use it unattended.
         // -P "" also keeps ssh-keygen from waiting on a passphrase prompt nobody sees.
         var read = await RunAsync("ssh-keygen", ["-y", "-P", "", "-f", KeyPath], ct).ConfigureAwait(false);
-        if (read.ExitCode != 0)
+        var derived = Fields(read.Stdout); // type, key data, and a comment if this ssh-keygen prints one
+        if (read.ExitCode != 0 || derived.Length < 2)
             throw read.Stderr.Contains("passphrase", StringComparison.OrdinalIgnoreCase)
                 ? new SetupException(SetupErrorKind.KeyHasPassphrase,
                     "The id_ballast key on this PC has a passphrase, so it wasn't made by Ballast and can't be used unattended. Move or rename it, then try again.",
                     read.Stderr.Trim())
                 : new SetupException(SetupErrorKind.Other, "Couldn't read the id_ballast key on this PC.", read.Stderr.Trim());
 
+        // ssh.exe signs in with the private key, so a .pub that is missing, empty or from another key
+        // would put the wrong key on the NAS. One that matches is kept as it is, comment and all.
         var publicKeyPath = KeyPath + ".pub";
-        if (!File.Exists(publicKeyPath)) File.WriteAllText(publicKeyPath, read.Stdout.Trim() + "\n");
+        if (!File.Exists(publicKeyPath) || Fields(File.ReadAllText(publicKeyPath)).ElementAtOrDefault(1) != derived[1])
+            File.WriteAllText(publicKeyPath, $"{derived[0]} {derived[1]} ballast\n");
         // The file's text, not ssh-keygen's: the NAS skips a key only when that exact line is already there.
         return File.ReadAllText(publicKeyPath).Trim();
     }
@@ -93,35 +103,44 @@ public sealed class LocalSsh(string home) : ILocalSsh
     public async Task<HostKeyStatus> CheckHostAsync(string host, int port, HostKeyInfo key, CancellationToken ct) =>
         Status(await KnownKeysAsync(KnownHostsName(host, port), ct).ConfigureAwait(false), key);
 
+    public async Task<IReadOnlyList<string>> KnownKeyTypesAsync(string host, int port, CancellationToken ct) =>
+        (await KnownKeysAsync(KnownHostsName(host, port), ct).ConfigureAwait(false)).Select(k => k.Type).Distinct().ToList();
+
     public async Task TrustHostAsync(string host, int port, HostKeyInfo seen, CancellationToken ct)
     {
         var name = KnownHostsName(host, port);
-        var known = await KnownKeysAsync(name, ct).ConfigureAwait(false);
+        var status = Status(await KnownKeysAsync(name, ct).ConfigureAwait(false), seen);
+        if (status == HostKeyStatus.Matches) return; // already trusted: nothing to add
         // A new line next to the old key would make ssh.exe accept both, which is overwriting it in all but name.
-        if (Status(known, seen) == HostKeyStatus.Changed)
+        if (status == HostKeyStatus.Changed)
             throw new SetupException(SetupErrorKind.HostKeyChanged,
                 $"This isn't the NAS this PC knew as {host}: it has a different fingerprint now. Nothing on this PC was changed.",
                 $"known_hosts lists another key for {name} ({KnownHostsPath}).");
 
         var scan = await RunAsync("ssh-keyscan", ["-p", port.ToString(), "-T", "5", host], ct).ConfigureAwait(false);
         var scanned = Keys(scan.Stdout);
-        if (!scanned.Any(k => k.Base64 == seen.Base64))
+        var match = scanned.FirstOrDefault(k => k.Base64 == seen.Base64);
+        if (match == default)
+        {
+            // A scan that was stopped, failed or came back empty says nothing about the key: only a full one can disagree.
+            if (scan.ExitCode != 0 || scanned.Count == 0)
+            {
+                var details = scan.Stderr.Trim();
+                if (details.Length == 0)
+                    details = scan.TimedOut ? "ssh-keyscan didn't finish in time." : $"ssh-keyscan found no keys (exit code {scan.ExitCode}).";
+                throw new SetupException(SetupErrorKind.Unreachable, $"Couldn't read {host}'s fingerprint (no answer on port {port}).", details);
+            }
             throw new SetupException(SetupErrorKind.HostKeyMismatch,
-                scanned.Count == 0
-                    ? $"Couldn't check the fingerprint of {host} a second time, so this PC doesn't trust it yet. Try again."
-                    : $"A second check of {host} showed a different fingerprint than at sign-in, so this PC doesn't trust it yet. Try again.",
+                $"A second check of {host} showed a different fingerprint than at sign-in, so this PC doesn't trust it yet. Try again.",
                 scan.Stderr.Trim());
+        }
 
-        // Every key type, so ssh.exe finds whichever it prefers. A type already listed is either
-        // this very key (nothing to add) or another one (not ours to add to).
-        var lines = scanned.Where(k => known.All(o => o.Type != k.Type)).Distinct()
-            .Select(k => $"{name} {k.Type} {k.Base64}\n").ToList();
-        if (lines.Count == 0) return;
-
+        // Only the key that was seen at sign-in. The scan's other keys are unchecked, and ssh.exe
+        // asks a host for the key types it already knows first, so this one line is enough.
         Directory.CreateDirectory(_sshDir);
         // Append only: nothing already in the file is rewritten or removed.
         var existing = File.Exists(KnownHostsPath) ? File.ReadAllText(KnownHostsPath) : "";
-        File.AppendAllText(KnownHostsPath, (existing.Length > 0 && !existing.EndsWith('\n') ? "\n" : "") + string.Concat(lines));
+        File.AppendAllText(KnownHostsPath, (existing.Length > 0 && !existing.EndsWith('\n') ? "\n" : "") + $"{name} {match.Type} {match.Base64}\n");
     }
 
     /// <summary>Compared by key data only: SSH.NET may name an ssh-rsa key by its signature algorithm (rsa-sha2-512).</summary>
@@ -147,10 +166,13 @@ public sealed class LocalSsh(string home) : ILocalSsh
     /// </summary>
     private static List<(string Type, string Base64)> Keys(string output) =>
         output.Split('\n')
-            .Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Select(Fields)
             .Where(fields => fields.Length >= 3 && fields[0][0] is not ('#' or '@'))
             .Select(fields => (fields[1], fields[2]))
             .ToList();
+
+    /// <summary>The words of a line, split at any white space.</summary>
+    private static string[] Fields(string line) => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
 
     private async Task<ProcessResult> RunAsync(string tool, IReadOnlyList<string> arguments, CancellationToken ct)
     {

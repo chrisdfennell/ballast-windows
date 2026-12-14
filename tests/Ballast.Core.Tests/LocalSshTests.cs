@@ -56,14 +56,15 @@ public sealed class LocalSshTests : IDisposable
     }
 
     /// <summary>The real tools, except ssh-keyscan: that answers with <paramref name="scan"/>, as a NAS would.</summary>
-    LocalSsh WithScan(string scan, List<string[]>? calls = null) => new(_home)
+    LocalSsh WithScan(string scan, List<string[]>? calls = null) =>
+        WithScan(new ProcessResult(0, scan, "# nas:22 SSH-2.0-OpenSSH_9.6\n", false), calls);
+
+    LocalSsh WithScan(ProcessResult scan, List<string[]>? calls = null) => new(_home)
     {
         RunTool = (tool, args) =>
         {
             calls?.Add([tool, .. args]);
-            return tool == "ssh-keyscan"
-                ? Task.FromResult(new ProcessResult(0, scan, "# nas:22 SSH-2.0-OpenSSH_9.6\n", false))
-                : Real(tool, args);
+            return tool == "ssh-keyscan" ? Task.FromResult(scan) : Real(tool, args);
         },
     };
 
@@ -102,8 +103,33 @@ public sealed class LocalSshTests : IDisposable
 
         Assert.True(File.Exists(Key + ".pub"));
         Assert.Equal(second, File.ReadAllText(Key + ".pub").Trim());
-        // Same key: type and key data match (an old ssh-keygen -y may leave the comment out).
-        Assert.Equal(first.Split(' ')[..2], second.Split(' ')[..2]);
+        Assert.Equal(first, second); // same key, same comment: the NAS sees the line it already has
+        Assert.Equal(privateKey, File.ReadAllText(Key));
+    }
+
+    [SshToolsFact]
+    public async Task EnsureKey_RepairsAPubThatIsEmptyOrFromAnotherKey()
+    {
+        var ssh = new LocalSsh(_home);
+        var first = await ssh.EnsureKeyAsync(default);
+        var privateKey = File.ReadAllText(Key);
+        var another = await NewHostKey();
+
+        // ssh.exe signs in with the private key, so another key's .pub would put the wrong key on the NAS.
+        File.WriteAllText(Key + ".pub", $"{another.Type} {another.Base64} ballast\n");
+        Assert.Equal(first, await ssh.EnsureKeyAsync(default));
+        Assert.Equal(first, File.ReadAllText(Key + ".pub").Trim());
+
+        File.WriteAllText(Key + ".pub", "");
+        Assert.Equal(first, await ssh.EnsureKeyAsync(default));
+        Assert.Equal(first, File.ReadAllText(Key + ".pub").Trim());
+
+        // The right key under another comment is left as it is: the NAS may already have that exact line.
+        var renamed = first.Replace(" ballast", " my-pc");
+        File.WriteAllText(Key + ".pub", renamed + "\n");
+        Assert.Equal(renamed, await ssh.EnsureKeyAsync(default));
+        Assert.Equal(renamed + "\n", File.ReadAllText(Key + ".pub"));
+
         Assert.Equal(privateKey, File.ReadAllText(Key));
     }
 
@@ -138,6 +164,17 @@ public sealed class LocalSshTests : IDisposable
 
         Assert.Equal(SetupErrorKind.Other, e.Kind);
         Assert.Equal("not a key\n", File.ReadAllText(Key));
+    }
+
+    [Fact]
+    public async Task EnsureKey_ToolThatPrintsNoKey_IsAnError()
+    {
+        var ssh = new LocalSsh(_home) { RunTool = (_, _) => Task.FromResult(new ProcessResult(0, "", "", false)) };
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => ssh.EnsureKeyAsync(default));
+
+        Assert.Equal(SetupErrorKind.Other, e.Kind);
+        Assert.False(File.Exists(Key + ".pub"));
     }
 
     [Fact]
@@ -264,6 +301,41 @@ public sealed class LocalSshTests : IDisposable
         Assert.Equal(HostKeyStatus.Unknown, await ssh.CheckHostAsync("nas", 22, seen, default));
     }
 
+    [SshToolsFact]
+    public async Task KnownKeyTypes_AreTheHostsOwn_InFileOrder_EachOnce()
+    {
+        var ssh = new LocalSsh(_home);
+        var ed = await NewHostKey();
+        var ecdsa = await NewHostKey("ecdsa");
+        var olderEcdsa = await NewHostKey("ecdsa");
+        string[] both = ["ssh-ed25519", "ecdsa-sha2-nistp256"]; // the file's order, which isn't the alphabet's
+
+        Assert.Empty(await ssh.KnownKeyTypesAsync("nas", 22, default)); // no known_hosts yet
+
+        WriteKnownHosts(string.Join("\n",
+            Line("other", ecdsa),
+            Line("nas", ed),
+            Line("nas", ecdsa),
+            Line("nas", olderEcdsa),
+            Line("[nas]:2222", ecdsa),
+            Line("@cert-authority [nas]:2222", ed)) + "\n");
+        await Check();
+
+        var hashed = await Real("ssh-keygen", ["-H", "-f", KnownHosts]);
+        Assert.True(hashed.ExitCode == 0, hashed.Stderr);
+        Assert.DoesNotContain("\nnas ", File.ReadAllText(KnownHosts));
+        await Check();
+
+        async Task Check()
+        {
+            Assert.Equal(both, await ssh.KnownKeyTypesAsync("nas", 22, default));
+            Assert.Equal(both, await ssh.KnownKeyTypesAsync("NAS", 22, default));
+            Assert.Equal(["ecdsa-sha2-nistp256"], await ssh.KnownKeyTypesAsync("nas", 2222, default)); // not the authority's type
+            Assert.Empty(await ssh.KnownKeyTypesAsync("nobody", 22, default));
+            Assert.Empty(await ssh.KnownKeyTypesAsync("nas", 2200, default));
+        }
+    }
+
     [Fact]
     public async Task CheckHost_KnownHostsThatCannotBeRead_IsAnError_NotUnknown()
     {
@@ -302,26 +374,28 @@ public sealed class LocalSshTests : IDisposable
     // ---- trusting a host ----
 
     [SshToolsFact]
-    public async Task TrustHost_AddsEveryScannedKeyOnce()
+    public async Task TrustHost_AddsOnlyTheSeenKey_Once()
     {
         var ed = await NewHostKey();
         var ecdsa = await NewHostKey("ecdsa");
         var someoneElse = await NewHostKey();
         WriteKnownHosts(Line("other", someoneElse)); // no newline at the end, as a hand-edited file can have
         var calls = new List<string[]>();
-        // Windows line endings, and the same key twice (a host with an IPv4 and an IPv6 address is scanned on both).
+        // Windows line endings, a second key type, and the seen key twice (a host with an IPv4 and an IPv6 address is scanned on both).
         var ssh = WithScan($"{Line("nas", ecdsa)}\r\n{Line("nas", ed)}\r\n{Line("nas", ed)}\r\n", calls);
 
-        await ssh.TrustHostAsync("nas", 22, ed, default);
+        // Whatever SSH.NET calls the key's type, the line gets the name the scan gave it.
+        await ssh.TrustHostAsync("nas", 22, ed with { Type = "some-signature-name" }, default);
 
-        var expected = $"{Line("other", someoneElse)}\n{Line("nas", ecdsa)}\n{Line("nas", ed)}\n";
+        // Only the key that was seen at sign-in: nobody checked the scan's other keys.
+        var expected = $"{Line("other", someoneElse)}\n{Line("nas", ed)}\n";
         Assert.Equal(expected, File.ReadAllText(KnownHosts));
         Assert.Contains(calls, c => c.SequenceEqual(["ssh-keyscan", "-p", "22", "-T", "5", "nas"]));
         Assert.Equal(HostKeyStatus.Matches, await ssh.CheckHostAsync("nas", 22, ed, default));
-        Assert.Equal(HostKeyStatus.Matches, await ssh.CheckHostAsync("nas", 22, ecdsa, default));
 
-        await ssh.TrustHostAsync("nas", 22, ed, default); // again: nothing new to add
+        await ssh.TrustHostAsync("nas", 22, ed, default); // again: already trusted, so nothing to add or to scan
         Assert.Equal(expected, File.ReadAllText(KnownHosts));
+        Assert.Single(calls, c => c[0] == "ssh-keyscan");
     }
 
     [SshToolsFact]
@@ -371,19 +445,35 @@ public sealed class LocalSshTests : IDisposable
         Assert.DoesNotContain(calls, c => c[0] == "ssh-keyscan");
     }
 
-    [SshToolsFact]
-    public async Task TrustHost_NeverAddsASecondKeyOfATypeAlreadyListed()
+    [Theory]
+    [InlineData(1, false, "", "write (nas): Connection refused")] // nothing listening
+    [InlineData(-1, true, "", "")]                                 // ssh-keyscan had to be stopped
+    [InlineData(1, false, "nas ssh-rsa AAAAsomeOtherKey\n", "")]   // cut short: some keys, not the seen one
+    [InlineData(0, false, "", "")]                                 // an older ssh-keyscan: no keys, exit 0
+    public async Task TrustHost_ScanThatGotNoAnswer_SaysSo_AddsNothing(int exitCode, bool timedOut, string stdout, string stderr)
     {
-        var ed = await NewHostKey();
-        var oldEcdsa = await NewHostKey("ecdsa");
-        var newEcdsa = await NewHostKey("ecdsa");
-        var before = $"{Line("nas", oldEcdsa)}\n{Line("nas", ed)}\n";
-        WriteKnownHosts(before);
-        var ssh = WithScan($"{Line("nas", newEcdsa)}\n{Line("nas", ed)}\n");
+        var seen = HostKeyInfo.From("ssh-ed25519", [1, 2, 3]);
+        var ssh = WithScan(new ProcessResult(exitCode, stdout, stderr, timedOut));
 
-        await ssh.TrustHostAsync("nas", 22, ed, default);
+        var e = await Assert.ThrowsAsync<SetupException>(() => ssh.TrustHostAsync("nas", 2222, seen, default));
 
-        Assert.Equal(before, File.ReadAllText(KnownHosts));
+        Assert.Equal(SetupErrorKind.Unreachable, e.Kind);
+        Assert.Equal("Couldn't read nas's fingerprint (no answer on port 2222).", e.Message);
+        Assert.False(string.IsNullOrWhiteSpace(e.Details)); // "Show details" is never an empty box
+        Assert.Contains(stderr, e.Details);
+        if (timedOut) Assert.Contains("didn't finish in time", e.Details);
+        Assert.False(File.Exists(KnownHosts));
+    }
+
+    [Fact]
+    public async Task TrustHost_ScanCutShort_StillTrustsTheSeenKeyItGot()
+    {
+        var seen = HostKeyInfo.From("ssh-ed25519", [1, 2, 3]);
+        var ssh = WithScan(new ProcessResult(-1, Line("nas", seen) + "\n", "", TimedOut: true));
+
+        await ssh.TrustHostAsync("nas", 22, seen, default);
+
+        Assert.Equal(Line("nas", seen) + "\n", File.ReadAllText(KnownHosts));
     }
 
     [SshToolsFact]
@@ -398,7 +488,8 @@ public sealed class LocalSshTests : IDisposable
 
         var e = await Assert.ThrowsAsync<SetupException>(() => new LocalSsh(_home).TrustHostAsync("127.0.0.1", port, seen, default));
 
-        Assert.Equal(SetupErrorKind.HostKeyMismatch, e.Kind);
+        Assert.Equal(SetupErrorKind.Unreachable, e.Kind);
+        Assert.Equal($"Couldn't read 127.0.0.1's fingerprint (no answer on port {port}).", e.Message);
         Assert.DoesNotContain("usage", e.Details); // ssh-keyscan took the arguments and tried the port
         Assert.False(File.Exists(KnownHosts));
     }
