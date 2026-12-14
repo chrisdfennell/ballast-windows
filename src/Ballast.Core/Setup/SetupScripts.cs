@@ -48,12 +48,12 @@ public static class SetupScripts
     }
 
     /// <summary>
-    /// One script that writes <paramref name="files"/> into <paramref name="dir"/>, runs
+    /// One script that makes <paramref name="dir"/>, writes <paramref name="files"/> into it, runs
     /// <paramref name="command"/> there with sudo, removes the folder whatever happened, and
     /// exits with the command's exit code. Run it as the remote command itself, not piped into
     /// <c>sh -s</c>: its standard input is the password and a newline, which sudo reads (-S)
-    /// without printing a prompt (-p ''). <paramref name="command"/> is shell text, so the
-    /// caller checks whatever it puts into it.
+    /// without printing a prompt (-p ''). <paramref name="command"/> is one line of shell text,
+    /// so the caller checks whatever it puts into it.
     /// </summary>
     public static string StageAndRunWithSudo(string dir, IReadOnlyDictionary<string, string> files, string command)
     {
@@ -61,7 +61,13 @@ public static class SetupScripts
         if (!Regex.IsMatch(dir, @"^/tmp/ballast-setup\.[a-z0-9]{8}\z"))
             throw new ArgumentException($"Not a setup staging folder: {dir}", nameof(dir));
 
-        var script = new StringBuilder($"mkdir -p {dir} || exit 1\n");
+        // A second line would run without sudo, and its exit code would replace the command's.
+        if (command.IndexOfAny(['\r', '\n']) >= 0)
+            throw new ArgumentException("The command must be one line.", nameof(command));
+
+        // No -p: the name shows in the NAS's process list before this runs, and a folder (or link)
+        // that is already there is somebody else's. Root must not run files from it.
+        var script = new StringBuilder($"mkdir -m 700 {dir} || exit 1\n");
         foreach (var (name, text) in files)
         {
             if (!Regex.IsMatch(name, @"^[A-Za-z0-9][A-Za-z0-9_.-]*\z"))

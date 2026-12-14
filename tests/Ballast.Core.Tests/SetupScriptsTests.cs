@@ -80,7 +80,8 @@ public class SetupScriptsTests
 
         var script = SetupScripts.StageAndRunWithSudo(Dir, files, "sh install.sh");
 
-        Assert.StartsWith($"mkdir -p {Dir} || exit 1\n", script);
+        // No -p: a folder that is already there is somebody else's, and the script must not use it.
+        Assert.StartsWith($"mkdir -m 700 {Dir} || exit 1\n", script);
         // A file that can't be written stops the script, and removes the folder, before sudo runs anything.
         var start = $"<<'BALLAST_EOF' || {{ rm -rf {Dir}; exit 1; }}\n";
         Assert.Equal(files.Count, Count(script, start));
@@ -117,6 +118,13 @@ public class SetupScriptsTests
         Assert.Throws<ArgumentException>(() =>
             SetupScripts.StageAndRunWithSudo(dir, new Dictionary<string, string> { [name] = "echo ok" }, "sh t.sh"));
 
+    [Theory]
+    [InlineData("sh t.sh\ntouch /tmp/ballast-pwned")]
+    [InlineData("sh t.sh\r")]
+    public void StageAndRunWithSudo_RejectsACommandOfMoreThanOneLine(string command) =>
+        Assert.Throws<ArgumentException>(() =>
+            SetupScripts.StageAndRunWithSudo(Dir, new Dictionary<string, string> { ["t.sh"] = "echo ok" }, command));
+
     [Fact]
     public void NewStagingDir_IsRandomAndAccepted()
     {
@@ -146,10 +154,13 @@ public class SetupScriptsTests
         var bin = Directory.CreateTempSubdirectory("ballast-fake-sudo").FullName;
         try
         {
-            // Stands in for sudo: takes one line from stdin as the password, then runs the command.
+            // Stands in for sudo: leaves a mark that it ran, takes one line from stdin as the password,
+            // then runs the command.
             var sudo = Path.Combine(bin, "sudo");
+            var ran = Path.Combine(bin, "ran");
             File.WriteAllText(sudo, string.Join('\n',
                 "#!/bin/sh",
+                ": > \"${0%/*}/ran\"",
                 "IFS= read -r pw",
                 "[ \"$pw\" = \"$(cat \"${0%/*}/expected\")\" ] || { echo \"fake sudo: wrong password: $pw\" >&2; exit 97; }",
                 "[ \"$1\" = -S ] && [ \"$2\" = -p ] && [ -z \"$3\" ] || { echo \"fake sudo: wrong options: $*\" >&2; exit 98; }",
@@ -159,16 +170,26 @@ public class SetupScriptsTests
             File.SetUnixFileMode(sudo, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             File.WriteAllText(Path.Combine(bin, "expected"), password);
 
-            async Task<(ProcessResult Result, string Dir)> Run(string body, string stdin)
+            async Task<(ProcessResult Result, string Dir)> Run(string body, string stdin, bool premade = false)
             {
                 var dir = SetupScripts.NewStagingDir();
+                if (premade) Directory.CreateDirectory(dir);
                 var script = SetupScripts.StageAndRunWithSudo(dir, new Dictionary<string, string> { ["t.sh"] = body }, "sh t.sh");
                 return (await ProcessRunner.RunAsync("/bin/sh", ["-c", $"PATH='{bin}':\"$PATH\"\n" + script], Timeout, stdin), dir);
             }
 
+            // A folder that is already there is not ours: it is left alone, nothing is staged, sudo never starts.
+            var (taken, takenDir) = await Run("echo ok", password + "\n", premade: true);
+            Assert.True(Directory.Exists(takenDir));
+            Assert.Empty(Directory.GetFileSystemEntries(takenDir));
+            Directory.Delete(takenDir);
+            Assert.NotEqual(0, taken.ExitCode);
+            Assert.False(File.Exists(ran));
+
             var (ok, okDir) = await Run("echo ok", password + "\n");
             Assert.Equal((0, "ok\n", ""), (ok.ExitCode, ok.Stdout, ok.Stderr));
             Assert.False(Directory.Exists(okDir));
+            Assert.True(File.Exists(ran));
 
             // The command's own exit code comes back, and the folder is removed all the same.
             var (failed, failedDir) = await Run("exit 7", password + "\n");
