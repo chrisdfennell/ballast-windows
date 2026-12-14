@@ -190,6 +190,25 @@ public class SshArgumentTests
         Assert.Equal(["sudo", "-n", "sh", "-s", "--", "list"], a.TakeLast(6));
     }
 
+    // Setup saves ssh://user@host:port off port 22; ssh.exe gets -p and user@host instead,
+    // because OpenSSH 9.x rejects a bracketed IPv6 address in the URI form.
+    [Theory]
+    [InlineData("ssh://admin@[fd00::5]:2222", "2222", "admin@fd00::5")]
+    [InlineData("ssh://admin@nas.local:2222", "2222", "admin@nas.local")]
+    [InlineData("ssh://first.last%40example.com@nas:2200", "2200", "first.last@example.com@nas")]
+    public void UriDestinationBecomesPortAndUserAtHost(string dest, string port, string userAtHost)
+    {
+        var a = SshContainerSource.SshArguments(dest, "/x", "list", mode: AgentMode.Inline, useSudo: false);
+        Assert.Equal(["-p", port, userAtHost, "sh", "-s", "--", "list"], a.TakeLast(7));
+        Assert.DoesNotContain(a, s => s.StartsWith("ssh://"));
+    }
+
+    [Theory]
+    [InlineData("ssh://-oProxyCommand=calc@nas:2222")]
+    [InlineData("ssh://admin@-nas:2222")]
+    public void UriDestinationCantSmuggleAnOption(string dest) =>
+        Assert.Throws<BallastException>(() => SshContainerSource.SshArguments(dest, "/x", "list"));
+
     [Theory]
     [InlineData("-oProxyCommand=calc", "list", null)]
     [InlineData("nas", "list", "plex; rm -rf /")]

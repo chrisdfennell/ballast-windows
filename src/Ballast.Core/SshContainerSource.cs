@@ -129,6 +129,17 @@ public sealed class SshContainerSource : IContainerSource
         };
         foreach (var path in identityFiles ?? [])
             args.AddRange(["-o", $"IdentityFile={path}"]);
+        // Setup saves ssh://user@host:port off port 22. Hand ssh.exe -p and user@host instead:
+        // OpenSSH 9.x rejects the URI form when the host is a bracketed IPv6 address.
+        if (destination.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(destination, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
+                throw new BallastException(BallastErrorKind.NotConfigured, "Couldn't read the SSH destination.");
+            var host = uri.Host.Trim('[', ']');
+            if (host.StartsWith('-')) throw new BallastException(BallastErrorKind.NotConfigured, "Host can't start with '-'.");
+            if (uri.Port > 0) args.AddRange(["-p", uri.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+            destination = uri.UserInfo.Length > 0 ? $"{Uri.UnescapeDataString(uri.UserInfo)}@{host}" : host;
+        }
         // A destination can't be allowed to look like an option.
         if (destination.StartsWith('-')) throw new BallastException(BallastErrorKind.NotConfigured, "Destination can't start with '-'.");
         args.Add(destination);
