@@ -7,10 +7,7 @@ namespace Ballast.Windows;
 internal sealed class SettingsForm : Form
 {
     private readonly TrayApp _app;
-    private readonly bool _firstRun;
 
-    private readonly ComboBox _nasType = new() { DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly TextBox _steps = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true };
     private readonly TextBox _destination = new();
     private readonly TextBox _lanHost = new();
     private readonly TextBox _remoteHost = new();
@@ -33,10 +30,9 @@ internal sealed class SettingsForm : Form
 
     private readonly ListBox _hidden = new() { Height = 120, IntegralHeight = false };
 
-    public SettingsForm(TrayApp app, bool firstRun)
+    public SettingsForm(TrayApp app)
     {
         _app = app;
-        _firstRun = firstRun;
         Text = app.Demo ? "Ballast Settings (demo)" : "Ballast Settings";
         Icon = TrayIconRenderer.AppIcon();
         SuspendLayout();
@@ -112,29 +108,59 @@ internal sealed class SettingsForm : Form
         var page = new TabPage("Connection");
         var grid = Grid();
 
-        foreach (var p in NasPreset.All) _nasType.Items.Add(p.Name);
-        _nasType.SelectedIndexChanged += (_, _) => OnNasTypeChanged();
-        Row(grid, "NAS type", _nasType);
-        _steps.Height = 150;
-        Row(grid, null, _steps);
+        // The setup wizard owns the connection: this tab says where it stands, and keeps the fields for changes by hand.
+        var s = _app.Settings;
+        var status = new Label
+        {
+            Text = s.IsConfigured ? $"Connected to {s.SshDestination.Trim()} ({NasPreset.For(s.NasType).Name.Split(" (")[0]})" : "Not set up yet",
+            AutoSize = true,
+            UseMnemonic = false,
+            Anchor = AnchorStyles.Left,
+        };
+        var setup = new Button { Text = s.IsConfigured ? "Run setup again…" : "Set up…", AutoSize = true };
+        setup.Click += (_, _) =>
+        {
+            Close();
+            _app.ShowSetup();
+        };
+        var statusRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 3, 0, 6) };
+        statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        statusRow.Controls.Add(status, 0, 0);
+        statusRow.Controls.Add(setup, 1, 0);
+        Row(grid, null, statusRow);
 
-        Row(grid, "SSH destination", _destination, "user@host, or a Host name from your %USERPROFILE%\\.ssh\\config file.");
-        Row(grid, "Hostname for links", _lanHost, "Optional. Used to build web UI links; taken from the destination if blank.");
-        Row(grid, "Remote hostname", _remoteHost, "Optional, e.g. a Tailscale name. Used when the one above doesn't answer.");
+        var advanced = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Margin = Padding.Empty, Visible = false };
+        advanced.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        advanced.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var showAdvanced = new Button { Text = "▸ Advanced", AutoSize = true, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 3, 3, 3) };
+        showAdvanced.FlatAppearance.BorderSize = 0;
+        showAdvanced.Click += (_, _) =>
+        {
+            advanced.Visible = !advanced.Visible;
+            showAdvanced.Text = advanced.Visible ? "▾ Advanced" : "▸ Advanced";
+        };
+        Row(grid, null, showAdvanced);
+
+        Row(advanced, "SSH destination", _destination, "user@host, or a Host name from your %USERPROFILE%\\.ssh\\config file.");
+        Row(advanced, "Hostname for links", _lanHost, "Optional. Used to build web UI links; taken from the destination if blank.");
+        Row(advanced, "Remote hostname", _remoteHost, "Optional, e.g. a Tailscale name. Used when the one above doesn't answer.");
 
         _mode.Items.Add("Send the script with each call (nothing installed)");
         _mode.Items.Add("Installed on the NAS (run deploy.ps1 once)");
         _mode.SelectedIndexChanged += (_, _) => _agentPath.Enabled = _mode.SelectedIndex == 1;
-        Row(grid, "Agent", _mode);
-        Row(grid, "Agent path", _agentPath);
-        Row(grid, null, _sudo);
-        Row(grid, "SSH program", _sshExe, "Blank uses Windows' built-in OpenSSH client.");
+        Row(advanced, "Agent", _mode);
+        Row(advanced, "Agent path", _agentPath);
+        Row(advanced, null, _sudo);
+        Row(advanced, "SSH program", _sshExe, "Blank uses Windows' built-in OpenSSH client.");
 
         var testRow = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
         testRow.Controls.Add(_test);
         testRow.Controls.Add(_testResult);
         _test.Click += async (_, _) => await TestAsync();
-        Row(grid, null, testRow);
+        Row(advanced, null, testRow);
+
+        Row(grid, null, advanced);
 
         page.Controls.Add(grid);
         return page;
@@ -222,8 +248,8 @@ internal sealed class SettingsForm : Form
     private void LoadValues()
     {
         var s = _app.Settings;
-        _nasType.SelectedIndex = NasPreset.All.ToList().FindIndex(p => p.Type == s.NasType);
         _destination.Text = s.SshDestination;
+        _destination.PlaceholderText = NasPreset.For(s.NasType).ExampleDestination;
         _lanHost.Text = s.LanHost;
         _remoteHost.Text = s.RemoteHost;
         _mode.SelectedIndex = s.AgentMode == AgentMode.Inline ? 0 : 1;
@@ -242,8 +268,6 @@ internal sealed class SettingsForm : Form
         _startup.Checked = s.StartWithWindows;
         _startup.Enabled = !_app.Demo;
         LoadHidden();
-        ShowSteps();
-        if (_firstRun && !s.IsConfigured) _destination.PlaceholderText = NasPreset.For(s.NasType).ExampleDestination;
     }
 
     private void LoadHidden()
@@ -252,31 +276,11 @@ internal sealed class SettingsForm : Form
         foreach (var name in _app.Store.HiddenContainerNames) _hidden.Items.Add(name);
     }
 
-    private NasPreset SelectedPreset => NasPreset.All[Math.Max(0, _nasType.SelectedIndex)];
-
-    private bool _loading = true;
-
-    private void OnNasTypeChanged()
-    {
-        ShowSteps();
-        _destination.PlaceholderText = SelectedPreset.ExampleDestination;
-        if (_loading) { _loading = false; return; }
-        _mode.SelectedIndex = SelectedPreset.Mode == AgentMode.Inline ? 0 : 1;
-        _sudo.Checked = SelectedPreset.UseSudo;
-    }
-
-    private void ShowSteps()
-    {
-        var p = SelectedPreset;
-        _steps.Text = p.Summary + "\r\n\r\n" + string.Join("\r\n", p.Steps.Select((s, i) => $"{i + 1}. {s}"))
-                      + "\r\n\r\nThe scripts mentioned are in the nas folder next to Ballast.exe. Full notes are in README.md.";
-    }
-
     private AppSettings Candidate()
     {
         var c = new AppSettings
         {
-            NasType = SelectedPreset.Type,
+            NasType = _app.Settings.NasType, // the wizard's to change
             SshDestination = _destination.Text.Trim(),
             LanHost = _lanHost.Text.Trim(),
             RemoteHost = _remoteHost.Text.Trim(),

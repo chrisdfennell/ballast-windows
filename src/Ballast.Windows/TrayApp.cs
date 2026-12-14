@@ -37,11 +37,8 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
         var dir = AppSettings.DefaultDirectory(demo);
         Settings = AppSettings.Load(Path.Combine(dir, "settings.json"));
-        if (demo && !Settings.IsConfigured)
-        {
-            Settings.SshDestination = "demo@nas.local";
-            Settings.HasCompletedOnboarding = true;
-        }
+        // The demo's containers need no connection, but its links and its first setup run want an address to show.
+        if (demo && !Settings.IsConfigured) Settings.SshDestination = "demo@nas.local";
 
         IImageRegistry registry;
         if (demo) registry = new DemoImageRegistry();
@@ -87,7 +84,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
         _ = Store.RefreshAsync();
         if (!Settings.IsConfigured || !Settings.HasCompletedOnboarding)
-            _ui.BeginInvoke(() => ShowSettings(firstRun: true));
+            _ui.BeginInvoke(ShowSetup);
     }
 
     private ContextMenuStrip BuildTrayMenu()
@@ -98,6 +95,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("History…", null, (_, _) => ShowHistory());
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
+        menu.Items.Add("Set up…", null, (_, _) => ShowSetup());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Demo ? "Quit Ballast (demo)" : "Quit Ballast", null, (_, _) => Quit());
         return menu;
@@ -207,7 +205,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             _ = Store.RefreshAsync();
     }
 
-    public void ShowSettings(bool firstRun = false)
+    public void ShowSettings()
     {
         _popup?.Hide();
         if (_settingsForm is { IsDisposed: false })
@@ -215,7 +213,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             _settingsForm.Activate();
             return;
         }
-        _settingsForm = new SettingsForm(this, firstRun);
+        _settingsForm = new SettingsForm(this);
         _settingsForm.FormClosed += (_, _) => _settingsForm = null;
         _settingsForm.Show();
         _settingsForm.Activate();

@@ -214,7 +214,7 @@ internal sealed class PopupForm : Form
         {
             if (error.Kind == BallastErrorKind.NotConfigured)
             {
-                text = "Set up your NAS connection. Click to open Settings.";
+                text = "Set up your NAS connection. Click to set it up.";
                 color = Theme.Update;
             }
             else
@@ -222,7 +222,7 @@ internal sealed class PopupForm : Form
                 text = $"{error.Title}. {error.Hint}" + (store.DataIsFresh ? "" : "\nThe list below may be out of date.");
                 color = store.DataIsFresh ? Theme.Degraded : Theme.Down;
             }
-            _bannerAction = "settings";
+            _bannerAction = error.Kind == BallastErrorKind.NotConfigured ? "setup" : "settings";
         }
         else if (store.Warnings.Count > 0)
         {
@@ -241,6 +241,7 @@ internal sealed class PopupForm : Form
     {
         if (_bannerAction == "dismiss") _app.Store.DismissActionError();
         else if (_bannerAction == "settings") _app.ShowSettings();
+        else if (_bannerAction == "setup") _app.ShowSetup();
     }
 
     private void RenderFooter()
