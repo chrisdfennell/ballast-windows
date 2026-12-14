@@ -20,11 +20,15 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     private readonly RegistryClient? _registry;
     private PopupForm? _popup;
     private SettingsForm? _settingsForm;
+    private SetupWizardForm? _setupForm;
     private HistoryForm? _historyForm;
     private Icon? _currentIcon;
     private (ServiceStatus? Status, int Problems, bool Busy, int Size) _iconKey = (null, -1, false, 0);
     private bool _quitting;
     private DateTime _popupClosedAt;
+    // Demo mode's known_hosts. It lasts as long as the app, so a second run finds the pretend NAS already trusted.
+    private readonly FakeLocalSsh _demoSsh = new() { Delay = DemoPace };
+    private static readonly TimeSpan DemoPace = TimeSpan.FromMilliseconds(350); // slow enough to watch each step
 
     public TrayApp(bool demo)
     {
@@ -217,6 +221,60 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _settingsForm.Activate();
     }
 
+    public void ShowSetup()
+    {
+        _popup?.Hide();
+        if (_setupForm is { IsDisposed: false })
+        {
+            _setupForm.Activate();
+            return;
+        }
+        _setupForm = new SetupWizardForm(this);
+        _setupForm.FormClosed += (_, _) => _setupForm = null;
+        _setupForm.Show();
+        _setupForm.Activate();
+    }
+
+    /// <summary>
+    /// What one run of the setup wizard works with: Windows' own OpenSSH files and the check a refresh
+    /// makes, or in demo mode a NAS that isn't there, which refuses the password "wrong".
+    /// </summary>
+    public SetupRunner NewSetupRunner(SetupRequest request)
+    {
+        if (!Demo)
+            return new SetupRunner(
+                new SshNetConnector(),
+                new LocalSsh(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
+                (settings, _) => ContainerStore.SshSourceFor(settings).CheckAsync(),
+                async (settings, _) => (await ContainerStore.SshSourceFor(settings).FetchAsync()).Containers.Count);
+
+        return new SetupRunner(
+            new FakeNasConnector(wrongPassword: request.Password == "wrong") { Delay = DemoPace },
+            _demoSsh,
+            async (settings, ct) =>
+            {
+                await Task.Delay(DemoPace, ct);
+                return new AgentCheck(AgentOutputParser.SupportedProtocolVersion, "/usr/bin/docker", "27.1", settings.AgentPath, 0);
+            },
+            (_, _) => Task.FromResult<int?>(10));
+    }
+
+    /// <summary>Called by the setup wizard once its check passed: keeps the connection it set up.</summary>
+    public void SetupFinished(AppSettings found)
+    {
+        Settings.NasType = found.NasType;
+        Settings.SshDestination = found.SshDestination;
+        Settings.AgentMode = found.AgentMode;
+        Settings.AgentPath = found.AgentPath;
+        Settings.UseSudo = found.UseSudo;
+        Settings.ReachabilityPort = found.ReachabilityPort;
+        Settings.HasCompletedOnboarding = true;
+        Settings.Save();
+        // An open Settings window still shows the old connection, and its Save would put that back.
+        _settingsForm?.Close();
+        SettingsChanged();
+    }
+
     public void ShowHistory()
     {
         _popup?.Hide();
@@ -289,6 +347,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _tray.Dispose();
         _popup?.Dispose();
         _settingsForm?.Dispose();
+        _setupForm?.Dispose();
         _historyForm?.Dispose();
         _registry?.Dispose();
         _showSignal.Set();
