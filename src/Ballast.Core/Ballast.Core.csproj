@@ -16,4 +16,8 @@
   <ItemGroup>
     <PackageReference Include="SSH.NET" Version="2026.0.1" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The tests check internal helpers, such as how SSH.NET's errors become setup's. -->
+    <InternalsVisibleTo Include="Ballast.Core.Tests" />
+  </ItemGroup>
 </Project>
