@@ -135,6 +135,9 @@ internal static class Screenshot
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out Rect value, int size);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
@@ -151,14 +154,28 @@ internal static class Screenshot
         Thread.Sleep(400);
         Application.DoEvents();
 
-        var bounds = form.Bounds;
+        var window = form.Bounds;
+        var bounds = window;
         // Leave out the invisible resize border that Windows 10 and 11 add around sizable windows.
         if (DwmGetWindowAttribute(form.Handle, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, out var r, System.Runtime.InteropServices.Marshal.SizeOf<Rect>()) == 0
             && r.Right > r.Left && r.Bottom > r.Top)
-            bounds = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            bounds = Rectangle.Intersect(window, Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
 
-        using var bmp = new Bitmap(bounds.Width, bounds.Height);
-        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+        // PrintWindow draws just this window, so a tooltip or another window on top can't get in.
+        using var whole = new Bitmap(window.Width, window.Height);
+        bool printed;
+        using (var g = Graphics.FromImage(whole))
+        {
+            var hdc = g.GetHdc();
+            try { printed = PrintWindow(form.Handle, hdc, 2 /* PW_RENDERFULLCONTENT */); }
+            finally { g.ReleaseHdc(hdc); }
+        }
+        var crop = new Rectangle(bounds.X - window.X, bounds.Y - window.Y, bounds.Width, bounds.Height);
+        using var bmp = whole.Clone(crop, whole.PixelFormat);
+        if (!printed || IsBlank(bmp))
+        {
+            using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+        }
         if (IsBlank(bmp))
         {
             using var drawn = new Bitmap(form.Width, form.Height);
