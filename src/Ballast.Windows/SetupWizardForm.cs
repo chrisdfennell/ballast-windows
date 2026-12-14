@@ -74,9 +74,13 @@ internal sealed class SetupWizardForm : Form
     private SetupRequest? _request;
     private TaskCompletionSource<bool>? _question;
     private Phase _phase;
+    private bool _canRetry;
 
     /// <summary>The page on show, counted from 0.</summary>
     public int PageIndex { get; private set; }
+
+    /// <summary>Next, Trust it, Try again: the button the smoke test presses as a user would.</summary>
+    internal Button MainButton => _next;
 
     public SetupWizardForm(TrayApp app)
     {
@@ -383,7 +387,7 @@ internal sealed class SetupWizardForm : Form
 
         page.Controls.AddRange([grid, _otherPort, _signInError]);
         if (_app.Demo)
-            page.Controls.Add(Subtle("Demo: a pretend NAS answers, so any address, user and password work. The password \"wrong\" shows a sign-in that fails."));
+            page.Controls.Add(Subtle("Demo: a pretend NAS answers, so any address, user and password work. The password \"wrong\" shows a sign-in that fails, and \"no-docker\" a NAS without Docker."));
         return page;
     }
 
@@ -428,8 +432,18 @@ internal sealed class SetupWizardForm : Form
         _copy.Margin = new Padding(3, 0, 0, 0);
         _copy.Click += (_, _) =>
         {
-            Clipboard.SetText(_key.Text);
-            _copy.Text = "Copied";
+            try
+            {
+                Clipboard.SetText(_key.Text);
+                _copy.Text = "Copied";
+            }
+            catch (ExternalException)
+            {
+                // Another app holds the clipboard. The key is selected, so Ctrl+C is all it takes.
+                _key.Select();
+                _key.SelectAll();
+                _copy.Text = "Couldn't copy: press Ctrl+C";
+            }
         };
         _paste.Margin = _failure.Margin = new Padding(0, 10, 0, 0);
         _paste.Controls.AddRange([_pasteText, _key, _copy]);
@@ -511,7 +525,9 @@ internal sealed class SetupWizardForm : Form
         var working = page == Running && _phase == Phase.Working;
         var finished = page == Done || (page == Running && _phase == Phase.Succeeded);
         _back.Visible = page != Welcome && !working && !finished;
-        _next.Visible = !working;
+        _next.Visible = !working && !(page == Running && _phase == Phase.Failed && !_canRetry);
+        // Enter mustn't trust a fingerprint nobody looked at: on that page only a click (or Tab, then Enter) does.
+        AcceptButton = page == Trust ? null : _next;
         _cancel.Visible = !finished;
         _next.Text = page switch
         {
@@ -526,7 +542,8 @@ internal sealed class SetupWizardForm : Form
         {
             PickNas => _nasChoices.First(choice => choice.Checked),
             SignIn => _host.TextLength == 0 ? _host : _user.TextLength == 0 ? _user : _password,
-            _ => _next,
+            Trust => _fingerprint,
+            _ => _next.Visible ? _next : _back,
         };
         first.Select();
     }
@@ -613,6 +630,16 @@ internal sealed class SetupWizardForm : Form
         catch (SetupException e)
         {
             if (runner != _runner) return;
+            if (e.Kind is SetupErrorKind.WrongPassword or SetupErrorKind.SshNotAllowed or SetupErrorKind.HostKeyRejected or SetupErrorKind.BadInput)
+            {
+                // The same password again can't help, and each refused one counts toward the NAS's lockout (DSM's Auto Block).
+                EndRun(); // clears the password box
+                ShowPage(SignIn); // focuses it
+                _signInError.Text = e.Message;
+                return;
+            }
+            // A new fingerprint is for the user to sort out (see Details), not something a retry fixes.
+            _canRetry = e.Kind is not (SetupErrorKind.HostKeyChanged or SetupErrorKind.HostKeyMismatch);
             _spin.Stop();
             _failureText.Text = e.Message;
             _details.Text = e.Details.ReplaceLineEndings("\r\n");

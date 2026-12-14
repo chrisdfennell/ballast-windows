@@ -85,15 +85,16 @@ internal static class SmokeTest
             Shot("history", () => Open<HistoryForm>());
 
             // The setup wizard. Its first pages open directly. The rest only have something to show during
-            // a run, so the demo NAS gets two, with the wizard's own main button pressed as a user would:
-            // one with the password it refuses, one that goes through. A QNAP and typed answers, so the
-            // run (and the README's pictures) are the same whatever an earlier demo left in its settings.
+            // a run, so the demo NAS gets three, with the wizard's own main button pressed as a user would:
+            // one with the password it refuses (back to Sign in), one with no Docker (the failure page), one
+            // that goes through. A QNAP and typed answers, so the run (and the README's pictures) are the
+            // same whatever an earlier demo left in its settings.
             SetupWizardForm Wizard() => Open<SetupWizardForm>() ?? throw new InvalidOperationException("No setup window");
-            void Ready() => Wait(() => ((Button)Wizard().AcceptButton!).CanSelect, "the setup window's main button");
+            void Ready() => Wait(() => Wizard().MainButton.CanSelect, "the setup window's main button");
             void Press(int page)
             {
                 Ready();
-                ((Button)Wizard().AcceptButton!).PerformClick();
+                Wizard().MainButton.PerformClick();
                 Wait(() => Wizard().PageIndex == page, $"setup page {page + 1}");
             }
             void Type(string box, string text) => All(Wizard()).OfType<TextBox>().First(b => b.AccessibleName == box).Text = text;
@@ -117,7 +118,19 @@ internal static class SmokeTest
             }
             steps.Enqueue(("setup: sign in, wrong password", () => Press(4)));
             Shot("setup-5", () => Open<SetupWizardForm>());
-            steps.Enqueue(("setup: trust the NAS", () => { Press(5); Ready(); }));
+            steps.Enqueue(("setup: trust the NAS, refused", () =>
+            {
+                Press(3);
+                if (All(Wizard()).OfType<TextBox>().First(b => b.AccessibleName == "Password").TextLength != 0)
+                    throw new InvalidOperationException("The refused password is still in its box");
+            }));
+            Shot("setup-4-refused", () => Open<SetupWizardForm>());
+            steps.Enqueue(("setup: no Docker", () =>
+            {
+                Type("Password", "no-docker");
+                Press(5);
+                Ready();
+            }));
             Shot("setup-6-failed", () => Open<SetupWizardForm>());
             steps.Enqueue(("setup: back, right password", () =>
             {

@@ -228,14 +228,23 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             return;
         }
         _setupForm = new SetupWizardForm(this);
-        _setupForm.FormClosed += (_, _) => _setupForm = null;
+        _setupForm.FormClosed += (_, _) =>
+        {
+            _setupForm = null;
+            // The demo shows its sample containers next time, set up or not. Its settings are its own.
+            if (Demo && !Settings.HasCompletedOnboarding)
+            {
+                Settings.HasCompletedOnboarding = true;
+                Settings.Save();
+            }
+        };
         _setupForm.Show();
         _setupForm.Activate();
     }
 
     /// <summary>
     /// What one run of the setup wizard works with: Windows' own OpenSSH files and the check a refresh
-    /// makes, or in demo mode a NAS that isn't there, which refuses the password "wrong".
+    /// makes, or in demo mode a NAS that isn't there, which refuses the password "wrong" and has no Docker for "no-docker".
     /// </summary>
     public SetupRunner NewSetupRunner(SetupRequest request)
     {
@@ -252,6 +261,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             async (settings, ct) =>
             {
                 await Task.Delay(DemoPace, ct);
+                if (request.Password == "no-docker") throw new BallastException(BallastErrorKind.DockerNotFound, "sh: docker: not found");
                 return new AgentCheck(AgentOutputParser.SupportedProtocolVersion, "/usr/bin/docker", "27.1", settings.AgentPath, 0);
             },
             (_, _) => Task.FromResult<int?>(10));

@@ -120,6 +120,7 @@ internal sealed class SettingsForm : Form
         var setup = new Button { Text = s.IsConfigured ? "Run setup again…" : "Set up…", AutoSize = true };
         setup.Click += (_, _) =>
         {
+            Save(); // what was changed on the other tabs is kept, and the wizard starts from it
             Close();
             _app.ShowSetup();
         };
