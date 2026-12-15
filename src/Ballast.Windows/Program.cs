@@ -86,6 +86,11 @@ internal static class SmokeTest
             }
 
             steps.Enqueue(("popup", () => app.ShowPopup()));
+            steps.Enqueue(("popup: CPU, memory and disk", () =>
+            {
+                Wait(() => app.Stats.Count > 0, "the demo's CPU and memory figures");
+                Wait(() => Open<PopupForm>()?.DiskBannerText == "/share/CACHEDEV1_DATA is 93% full, 120 GB free", "the demo's full disk in the popup");
+            }));
             Shot("popup", () => { var p = Open<PopupForm>(); if (p is { Visible: false }) app.ShowPopup(); return Open<PopupForm>(); });
 
             steps.Enqueue(("settings", () => app.ShowSettings()));
@@ -227,6 +232,7 @@ internal static class SmokeTest
                 app.NotifyStopped([Crash("plex")]);
                 app.NotifyStopped([Crash("plex"), Crash("sonarr")]);
                 app.NotifyRelease("9.9.9");
+                app.NotifyDiskFull(app.FullDisks.Single());
                 foreach (var form in Application.OpenForms.OfType<LogsForm>().ToList()) form.Close();
                 app.OnNotificationClicked("logs:plex");
                 if (Open<LogsForm>() is null) throw new InvalidOperationException("Logs from a notification opened no window");

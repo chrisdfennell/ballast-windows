@@ -18,12 +18,16 @@ internal sealed class PopupForm : Form
     private readonly TabButton _stoppedTab = new() { Text = "Stopped" };
     private readonly TextBox _filter = new() { BorderStyle = BorderStyle.FixedSingle };
     private readonly Label _banner = new() { AutoSize = false, Padding = new Padding(8, 6, 8, 6), Visible = false, Cursor = Cursors.Hand };
+    private readonly Label _diskBanner = new() { AutoSize = false, Padding = new Padding(8, 6, 8, 6), Visible = false, UseMnemonic = false };
     private readonly ContainerList _list;
     private readonly LinkLabel _footer = new() { AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, LinkBehavior = LinkBehavior.HoverUnderline };
     private bool _showStopped;
     private string? _bannerAction;
     // Control.Visible reads false while the window itself is hidden, so keep our own flag for layout.
     private bool _bannerShown;
+    private bool _diskBannerShown;
+    /// <summary>For the smoke test.</summary>
+    internal string DiskBannerText => _diskBannerShown ? _diskBanner.Text : "";
 
     public PopupForm(TrayApp app)
     {
@@ -66,7 +70,7 @@ internal sealed class PopupForm : Form
         _banner.Click += (_, _) => OnBannerClick();
         _footer.LinkClicked += (_, _) => { Hide(); _app.OpenNewerRelease(); };
 
-        Controls.AddRange([_title, _summary, _refresh, _history, _settings, _runningTab, _stoppedTab, _filter, _banner, _list, _footer]);
+        Controls.AddRange([_title, _summary, _refresh, _history, _settings, _runningTab, _stoppedTab, _filter, _diskBanner, _banner, _list, _footer]);
         ApplyTheme();
         Render();
     }
@@ -138,11 +142,12 @@ internal sealed class PopupForm : Form
         _filter.SetBounds(pad, y, inner - pad * 2, _filter.PreferredHeight);
         y = _filter.Bottom + (int)(8 * s);
 
-        if (_bannerShown)
+        foreach (var (banner, shown) in new[] { (_diskBanner, _diskBannerShown), (_banner, _bannerShown) })
         {
-            var size = TextRenderer.MeasureText(_banner.Text, _banner.Font, new Size(inner - pad * 2 - 16, 0), TextFormatFlags.WordBreak);
-            _banner.SetBounds(pad, y, inner - pad * 2, size.Height + _banner.Padding.Vertical);
-            y = _banner.Bottom + (int)(6 * s);
+            if (!shown) continue;
+            var size = TextRenderer.MeasureText(banner.Text, banner.Font, new Size(inner - pad * 2 - 16, 0), TextFormatFlags.WordBreak);
+            banner.SetBounds(pad, y, inner - pad * 2, size.Height + banner.Padding.Vertical);
+            y = banner.Bottom + (int)(6 * s);
         }
 
         var footerHeight = (int)(26 * s);
@@ -204,6 +209,13 @@ internal sealed class PopupForm : Form
 
     private void RenderBanner()
     {
+        var full = _app.FullDisks;
+        _diskBannerShown = full.Count > 0;
+        _diskBanner.Visible = _diskBannerShown;
+        _diskBanner.Text = string.Join("\n", full.Select(TrayApp.DiskFullText));
+        _diskBanner.BackColor = Blend(Theme.Degraded, _theme.Background, _theme.Dark ? 0.30 : 0.18);
+        _diskBanner.ForeColor = _theme.Text;
+
         var store = _app.Store;
         string? text = null;
         Color color = Theme.Degraded;

@@ -114,6 +114,106 @@ public class LogsParserTests
     }
 }
 
+public class StatsAndDiskTests
+{
+    [Fact]
+    public void ParseStatsUnits()
+    {
+        var stats = AgentOutputParser.ParseStats(string.Join('\n',
+            "#ballast 1",
+            "\"stat\"\t\"a1\"\t\"3.12%\"\t\"412MiB / 7.6GiB\"",
+            "\"stat\"\t\"b2\"\t\"250.00%\"\t\"512KiB / 1TiB\"",
+            "\"stat\"\t\"c3\"\t\"0.50%\"\t\"100kB / 2GB\"",
+            "\"stat\"\t\"d4\"\t\"1%\"\t\"12B / 1.5MB\"",
+            "\"later\"\t\"a newer agent's record\"", // kinds this app doesn't know are skipped
+            "#end 5", ""));
+        Assert.Equal(4, stats.Count);
+        Assert.Equal(new ContainerStats("a1", 3.12, 412L << 20, (long)(7.6 * (1L << 30))), stats["a1"]);
+        Assert.Equal(new ContainerStats("b2", 250, 512L << 10, 1L << 40), stats["b2"]);
+        Assert.Equal(new ContainerStats("c3", 0.5, 100_000, 2_000_000_000), stats["c3"]);
+        Assert.Equal(new ContainerStats("d4", 1, 12, 1_500_000), stats["d4"]);
+    }
+
+    [Fact]
+    public void ParseStatsDashes()
+    {
+        // What docker prints for a container that is starting or stopping.
+        var stats = AgentOutputParser.ParseStats("#ballast 1\r\n\"stat\"\t\"a1\"\t\"--\"\t\"-- / --\"\r\n\"stat\"\t\"b2\"\t\"0.00%\"\t\"0B / 0B\"\r\n#end 2\r\n");
+        Assert.Equal(new ContainerStats("a1", 0, 0, 0), stats["a1"]);
+        Assert.Equal(new ContainerStats("b2", 0, 0, 0), stats["b2"]);
+        Assert.Empty(AgentOutputParser.ParseStats("#ballast 1\n#end 0\n"));
+        Assert.Throws<AgentParseException>(() => AgentOutputParser.ParseStats("#ballast 1\n\"stat\"\t\"a1\"\t\"1%\"\t\"1B / 2B\"\n"));
+    }
+
+    [Fact]
+    public void ParseDiskFraction()
+    {
+        var disks = AgentOutputParser.ParseDisk(string.Join('\n',
+            "#ballast 1",
+            "\"disk\"\t\"/share/CACHEDEV1_DATA\"\t1000\t930",
+            "\"disk\"\t\"/mnt/odd \\\"name\\\"\\\\x\"\t0\t0",
+            "#end 2", ""));
+        Assert.Equal(2, disks.Count);
+        Assert.Equal(new DiskUsage("/share/CACHEDEV1_DATA", 1000, 930), disks[0]);
+        Assert.Equal(0.93, disks[0].Fraction, 6);
+        Assert.Equal("/mnt/odd \"name\"\\x", disks[1].Mount);
+        Assert.Equal(0, disks[1].Fraction); // an empty filesystem size is not a division by zero
+        Assert.Throws<AgentParseException>(() => AgentOutputParser.ParseDisk("#ballast 1\n\"disk\"\t\"/\"\t1\n#end 1\n"));
+    }
+
+    [Theory]
+    [InlineData(0, "0 bytes")]
+    [InlineData(412L << 20, "412 MB")]
+    [InlineData((long)(1.5 * (1L << 30)), "1.5 GB")]
+    [InlineData(120L << 30, "120 GB")]
+    [InlineData(3L << 40, "3.0 TB")]
+    public void FormatsByteSizes(long bytes, string text) => Assert.Equal(text, ByteSize.Format(bytes));
+
+    [Fact]
+    public void DiskWatchChecksEveryFifteenMinutesAndRearmsFiveBelow()
+    {
+        var watch = new DiskWatch();
+        var t = DateTimeOffset.Now;
+        Assert.True(watch.TryBegin(t));
+        Assert.False(watch.TryBegin(t.AddMinutes(14)));
+        Assert.True(watch.TryBegin(t.AddMinutes(15)));
+
+        IReadOnlyList<DiskUsage> At(int percent) => [new DiskUsage("/share", 100, percent), new DiskUsage("/other", 100, 10)];
+        Assert.Equal("/share", Assert.Single(watch.Update(At(93), 90)).Mount);
+        Assert.Equal("/share", Assert.Single(watch.Full(90)).Mount);
+        Assert.Empty(watch.Update(At(93), 90)); // one notification per mount
+        Assert.Empty(watch.Update(At(88), 90)); // below the threshold, not yet 5 points below
+        Assert.Empty(watch.Full(90));
+        Assert.Empty(watch.Update(At(91), 90));
+        Assert.Empty(watch.Update(At(84), 90)); // re-armed
+        Assert.Single(watch.Update(At(90), 90)); // at the threshold counts
+        Assert.Single(watch.Full(85)); // a new threshold applies to what was last read
+    }
+
+    [Fact]
+    public async Task QuietFetchReportsEachKindOnce()
+    {
+        var reported = new List<BallastErrorKind>();
+        var quiet = new QuietFetch(e => reported.Add(e.Kind));
+        // What an agent from before `stats` says when asked for it.
+        Task<string> Outdated() => Task.FromException<string>(BallastException.Classify(2, "ballast: usage: ballast-agent {list|images|check|version|start|stop|restart|logs <container>}", false));
+        Assert.Null(await quiet.RunAsync(Outdated));
+        Assert.Null(await quiet.RunAsync(Outdated));
+        Assert.Null(await quiet.RunAsync<string>(() => throw new InvalidOperationException("boom")));
+        Assert.Equal("ok", await quiet.RunAsync(() => Task.FromResult("ok")));
+        Assert.Equal([BallastErrorKind.AgentOutdated, BallastErrorKind.AgentFailed], reported);
+    }
+
+    [Fact]
+    public async Task DemoHasStatsForRunningContainersAndAFullDisk()
+    {
+        var demo = new DemoContainerSource();
+        var running = (await demo.FetchAsync()).Containers.Where(c => c.State == DockerState.Running).Select(c => c.Id);
+        Assert.Equal(running.Order(), (await demo.StatsAsync()).Keys.Order());
+        Assert.Contains(await demo.DiskAsync(), d => d.Fraction >= 0.9);
+    }
+}
+
 public class ServiceUrlTests
 {
     [Fact]
@@ -382,6 +482,8 @@ public class StoreTests
         public Task<AgentCheck> CheckAsync() => _demo.CheckAsync();
         public Task<Dictionary<string, ContainerImage>> ImagesAsync() => _demo.ImagesAsync();
         public Task<IReadOnlyList<LogLine>> LogsAsync(string container) => _demo.LogsAsync(container);
+        public Task<Dictionary<string, ContainerStats>> StatsAsync() => _demo.StatsAsync();
+        public Task<IReadOnlyList<DiskUsage>> DiskAsync() => _demo.DiskAsync();
         public Task PerformAsync(ContainerAction action, string container) =>
             container == refused ? throw new BallastException(BallastErrorKind.SudoDenied, "no") : _demo.PerformAsync(action, container);
     }
@@ -408,6 +510,8 @@ public class StoreTests
         public Task<AgentCheck> CheckAsync() => throw new NotSupportedException();
         public Task<Dictionary<string, ContainerImage>> ImagesAsync() => Task.FromResult(new Dictionary<string, ContainerImage>());
         public Task<IReadOnlyList<LogLine>> LogsAsync(string container) => Task.FromResult<IReadOnlyList<LogLine>>([]);
+        public Task<Dictionary<string, ContainerStats>> StatsAsync() => Task.FromResult(new Dictionary<string, ContainerStats>());
+        public Task<IReadOnlyList<DiskUsage>> DiskAsync() => Task.FromResult<IReadOnlyList<DiskUsage>>([]);
         public Task PerformAsync(ContainerAction action, string container)
         {
             Containers = Containers.Select(c => c with { State = DockerState.Exited, ExitCode = c.Id == container ? 137 : 1 }).ToList();
@@ -468,6 +572,11 @@ public class AgentScriptTests
         File.WriteAllText(Path.Combine(dir, "rows.txt"), string.Join("\n", rows) + "\n");
         File.WriteAllText(Path.Combine(dir, "ids.txt"), string.Join("\n", rows.Select(r => r.Split('\t')[0].Trim('"'))) + "\n");
         File.WriteAllText(Path.Combine(dir, "names.txt"), string.Join("\n", rows.Select(r => r.Split('\t')[0].Trim('"') + " " + r.Split('\t')[1].Trim('"', '/'))) + "\n");
+        // docker stats --format '{{json .ID}}\t{{json .CPUPerc}}\t{{json .MemUsage}}', for the first two containers.
+        File.WriteAllText(Path.Combine(dir, "stats.txt"), string.Join("\n", rows.Take(2).Select((r, i) =>
+            $"{r.Split('\t')[0]}\t\"{(i == 0 ? "3.12%" : "--")}\"\t\"{(i == 0 ? "412MiB / 7.6GiB" : "-- / --")}\"")) + "\n");
+        // Bind-mount sources: this folder twice (one filesystem, so one record), one that is gone, and /proc, which isn't a disk.
+        File.WriteAllText(Path.Combine(dir, "mounts.txt"), string.Join("\n", dir, AppContext.BaseDirectory, Path.Combine(dir, "gone"), "/proc") + "\n");
         File.WriteAllText(Path.Combine(dir, "docker"), string.Join("\n",
             "#!/bin/sh",
             "here=$(dirname \"$0\")",
@@ -477,6 +586,10 @@ public class AgentScriptTests
             "  version) echo 24.0.2 ;;",
             "  ps) case \"$*\" in *format*) cat \"$here/names.txt\" ;; *) cat \"$here/ids.txt\" ;; esac ;;",
             "  inspect) cat \"$here/rows.txt\" ;;",
+            // Without --no-stream, stats never ends.
+            "  stats) case \"$*\" in *--no-stream*) cat \"$here/stats.txt\" ;; *) echo 'fake docker: stats would stream forever' >&2; exit 1 ;; esac ;;",
+            "  info) echo \"$here\" ;;", // DockerRootDir
+            "  container) case \"$*\" in *Mounts*) cat \"$here/mounts.txt\" ;; *) echo \"fake docker: $*\" >&2; exit 1 ;; esac ;;",
             "  start|stop|restart) echo \"$2\" ;;",
             // Flag files: "gone" fails the way docker does for a container removed after the agent resolved it, "empty" prints nothing.
             "  logs) if [ -f \"$here/gone\" ]; then echo \"Error response from daemon: No such container: $2\" >&2; exit 1; fi",
@@ -590,6 +703,38 @@ public class AgentScriptTests
         Assert.NotEqual(0, code);
         Assert.Contains("ballast: no-such-container", stderr);
         Assert.DoesNotContain("#ballast", stdout);
+    }
+
+    [Fact]
+    public void InlineAgentPrintsStats()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (code, stdout, stderr) = Run(FakeDocker(), "stats");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
+        var stats = AgentOutputParser.ParseStats(stdout);
+        Assert.Equal(2, stats.Count);
+        var first = stats.Values.Single(s => s.CpuPercent > 0);
+        Assert.Equal(3.12, first.CpuPercent);
+        Assert.Equal(412L << 20, first.MemoryBytes);
+        Assert.Single(stats.Values, s => s is { CpuPercent: 0, MemoryBytes: 0, MemoryLimitBytes: 0 });
+    }
+
+    [Fact]
+    public void InlineAgentPrintsDisk()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (code, stdout, stderr) = Run(FakeDocker(), "disk");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
+        var disks = AgentOutputParser.ParseDisk(stdout);
+        // Docker's root dir and the bind mounts all sit on the disk holding the tests: it is there, once.
+        Assert.Contains(disks, d => AppContext.BaseDirectory.StartsWith(d.Mount, StringComparison.Ordinal));
+        Assert.Equal(disks.Count, disks.Select(d => d.Mount).Distinct().Count());
+        Assert.DoesNotContain(disks, d => d.Mount == "/proc");
+        Assert.All(disks, d =>
+        {
+            Assert.True(d.SizeBytes > 0 && d.SizeBytes % 1024 == 0, $"{d.Mount}: size {d.SizeBytes}");
+            Assert.InRange(d.UsedBytes, 0, d.SizeBytes);
+        });
     }
 
     [Fact]

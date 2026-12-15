@@ -6,7 +6,7 @@
 # (Container Station), Asustor, Unraid, TrueNAS SCALE, OpenMediaVault and
 # plain Linux as well as Synology. Can also be piped over SSH and run with
 # `sh -s -- <subcommand>`, with nothing installed. Protocol unchanged.
-# 2026-12-15: adds the read-only `logs <container>`.
+# 2026-12-15: adds the read-only `logs <container>`, `stats` and `disk`.
 #
 # Installed on the Synology at /usr/local/bin/ballast-agent, owned root:root,
 # mode 0755, and invoked over SSH as:
@@ -16,8 +16,8 @@
 # This script exists so the sudoers grant can be scoped to one auditable,
 # narrow command surface instead of to the whole docker binary.
 #
-# Most subcommands only read — `list`, `images`, `logs`, `check`, `version`. `start`,
-# `stop` and `restart` change container
+# Most subcommands only read — `list`, `images`, `logs`, `stats`, `disk`,
+# `check`, `version`. `start`, `stop` and `restart` change container
 # state, and are the only mutating operations here. Each validates its
 # argument against the live container list before passing it to docker, so a
 # caller cannot smuggle flags or arbitrary text through to the daemon.
@@ -282,6 +282,84 @@ cmd_logs() {
     echo "#end $count"
 }
 
+# CPU and memory of each running container, one sample: docker's own figures, as
+# tab-separated JSON with the record kind first, as `images` does:
+#
+#     "stat"  <container id>  <CPUPerc, e.g. "3.12%">  <MemUsage, e.g. "412MiB / 7.6GiB">
+#
+# Takes no argument; nothing from the caller reaches docker.
+cmd_stats() {
+    output=$("$DOCKER" stats --no-stream --no-trunc --format '{{json .ID}}\t{{json .CPUPerc}}\t{{json .MemUsage}}' 2>/dev/null) \
+        || die "docker-unavailable" 4
+
+    echo "#ballast $PROTOCOL_VERSION"
+    count=0
+    records=$(printf '%s\n' "$output" | while IFS= read -r line; do
+        [ -n "$line" ] && printf '"stat"\t%s\n' "$line"
+    done)
+    if [ -n "$records" ]; then
+        printf '%s\n' "$records"
+        count=$(printf '%s\n' "$records" | wc -l | tr -d ' ')
+    fi
+    echo "#end $count"
+}
+
+TAB=$(printf '\t')
+NL='
+'
+
+# A string as JSON: backslashes, double quotes and tabs escaped.
+json_string() {
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e "s/$TAB/\\\\t/g")"
+}
+
+DISK_MOUNTS_FORMAT='{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}'
+
+# How full each filesystem is that holds Docker's own data or a folder
+# bind-mounted into a container, once per mount point, from `df -P -k`:
+#
+#     "disk"  <mount point>  <size in bytes>  <bytes used>
+#
+# Memory-backed and virtual filesystems are left out, and so are bind-mount
+# sources that no longer exist. Takes no argument.
+cmd_disk() {
+    root=$("$DOCKER" info --format '{{.DockerRootDir}}' 2>/dev/null) || die "docker-unavailable" 4
+    ids=$("$DOCKER" ps --all --quiet --no-trunc 2>/dev/null) || die "docker-unavailable" 4
+    sources=""
+    # shellcheck disable=SC2086 -- intentional word splitting over ids
+    [ -z "$ids" ] || sources=$(inspect_each container "$DISK_MOUNTS_FORMAT" $ids)
+
+    echo "#ballast $PROTOCOL_VERSION"
+    count=0
+    records=$(printf '%s\n%s\n' "$root" "$sources" | while IFS= read -r path; do
+        # Absolute paths only, so none can read as an option to df.
+        case "$path" in /*) [ -e "$path" ] || continue ;; *) continue ;; esac
+        # Filesystem, size and used (KiB), mount point: the mount point is whatever
+        # follows the Capacity column, spaces and all.
+        df -P -k "$path" 2>/dev/null | awk 'NR > 1 {
+            for (i = 2; i <= NF; i++) if ($i ~ /%$/) break
+            if (i > NF || i < 5) next
+            m = $0
+            for (j = 0; j < i; j++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", m)
+            print $1 "\t" $(i - 3) "\t" $(i - 2) "\t" m
+        }'
+    done | {
+        seen=""
+        while IFS="$TAB" read -r fs size used mount; do
+            case "$fs" in tmpfs|devtmpfs|overlay|proc|sysfs) continue ;; esac
+            case "$size$used" in ''|*[!0-9]*) continue ;; esac
+            case "$NL$seen$NL" in *"$NL$mount$NL"*) continue ;; esac
+            seen="$seen$NL$mount"
+            printf '"disk"\t%s\t%s\t%s\n' "$(json_string "$mount")" "$((size * 1024))" "$((used * 1024))"
+        done
+    })
+    if [ -n "$records" ]; then
+        printf '%s\n' "$records"
+        count=$(printf '%s\n' "$records" | wc -l | tr -d ' ')
+    fi
+    echo "#end $count"
+}
+
 cmd_check() {
     echo "#ballast $PROTOCOL_VERSION"
     echo "docker-path $DOCKER"
@@ -305,5 +383,7 @@ case "${1:-}" in
     start|stop|restart)
              cmd_lifecycle "$1" "${2:-}" ;;
     logs)    cmd_logs "${2:-}" ;;
-    *)       die "usage: ballast-agent {list|images|check|version|start|stop|restart|logs <container>}" 2 ;;
+    stats)   cmd_stats ;;
+    disk)    cmd_disk ;;
+    *)       die "usage: ballast-agent {list|images|check|version|start|stop|restart|logs <container>|stats|disk}" 2 ;;
 esac </dev/null

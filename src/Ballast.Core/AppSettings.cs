@@ -54,6 +54,8 @@ public sealed class AppSettings
     /// <summary>The latest release GitHub named at the last check, so a restart still shows it without asking again.</summary>
     public string KnownAppReleaseTag { get; set; } = "";
     public string KnownAppReleaseUrl { get; set; } = "";
+    /// <summary>A NAS filesystem this full, in percent, gets a banner and a notification.</summary>
+    public int DiskWarningPercent { get; set; } = 90;
     public bool HasCompletedOnboarding { get; set; }
     public bool StartWithWindows { get; set; }
 

@@ -37,6 +37,16 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     // Demo mode's known_hosts. It lasts as long as the app, so a second run finds the pretend NAS already trusted.
     private readonly FakeLocalSsh _demoSsh = new() { Delay = DemoPace };
     private static readonly TimeSpan DemoPace = TimeSpan.FromMilliseconds(350); // slow enough to watch each step
+    private readonly DiskWatch _diskWatch = new();
+    // An agent from before 1.3 answers stats and disk with usage: logged once, never a banner.
+    private readonly QuietFetch _quiet = new(e => Log.Write("CPU, memory and disk", e));
+    private DateTimeOffset? _extrasAfter;
+    private bool _fetchingStats;
+    /// <summary>CPU and memory by container id, read only while the popup is open.</summary>
+    public IReadOnlyDictionary<string, ContainerStats> Stats { get; private set; } = new Dictionary<string, ContainerStats>();
+    /// <summary>NAS filesystems at or over the warning threshold, from the last disk check.</summary>
+    public IReadOnlyList<DiskUsage> FullDisks => _diskWatch.Full(DiskThreshold);
+    private int DiskThreshold => Math.Clamp(Settings.DiskWarningPercent, 50, 99);
 
     public TrayApp(bool demo)
     {
@@ -210,6 +220,12 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     private void OnStoreChanged()
     {
+        // Each refresh that worked, whoever started it, is followed by stats (popup open) and, now and then, disk.
+        if (Store.LastRefresh is { } at && at != _extrasAfter && Store.LastError is null)
+        {
+            _extrasAfter = at;
+            _ = RefreshExtrasAsync();
+        }
         if (_pendingClick is { } click && FirstRefreshDone)
         {
             _pendingClick = null;
@@ -219,6 +235,33 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _popup?.Render();
         _historyForm?.Reload();
     }
+
+    private async Task RefreshExtrasAsync()
+    {
+        await FetchStatsAsync();
+        if (!_diskWatch.TryBegin(DateTimeOffset.Now)) return;
+        if (await _quiet.RunAsync(Store.DiskAsync) is not { } disks || _quitting) return;
+        foreach (var full in _diskWatch.Update(disks, DiskThreshold)) NotifyDiskFull(full);
+        _popup?.Render();
+    }
+
+    private async Task FetchStatsAsync()
+    {
+        if (_popup is not { Visible: true } || _fetchingStats || Store.LastError is not null) return;
+        _fetchingStats = true;
+        try
+        {
+            var stats = await _quiet.RunAsync(Store.StatsAsync);
+            if (_quitting || _popup is not { Visible: true }) return;
+            Stats = stats ?? new Dictionary<string, ContainerStats>(); // none shown rather than old figures
+            _popup.Render();
+        }
+        finally { _fetchingStats = false; }
+    }
+
+    /// <summary>"/share/CACHEDEV1_DATA is 93% full, 120 GB free"</summary>
+    public static string DiskFullText(DiskUsage d) =>
+        $"{d.Mount} is {Math.Round(d.Fraction * 100):0}% full, {ByteSize.Format(Math.Max(0, d.SizeBytes - d.UsedBytes))} free";
 
     private void UpdateTrayIcon()
     {
@@ -278,11 +321,18 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         if (_popup is null || _popup.IsDisposed)
         {
             _popup = new PopupForm(this);
-            _popup.VisibleChanged += (_, _) => { if (_popup is { Visible: false }) _popupClosedAt = DateTime.Now; };
+            _popup.VisibleChanged += (_, _) =>
+            {
+                if (_popup is { Visible: true }) return;
+                _popupClosedAt = DateTime.Now;
+                Stats = new Dictionary<string, ContainerStats>(); // read afresh at the next open
+            };
         }
         _popup.ShowNearTray();
         if (Store.LastRefresh is null || DateTimeOffset.Now - Store.LastRefresh > TimeSpan.FromSeconds(10))
-            _ = Store.RefreshAsync();
+            _ = Store.RefreshAsync(); // stats follow it
+        else
+            _ = FetchStatsAsync();
     }
 
     public void ShowSettings()
@@ -543,6 +593,9 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
                 ("Open Ballast", Notifier.OpenArgument));
         }
     }
+
+    public void NotifyDiskFull(DiskUsage d) =>
+        _notifier.Show("A disk on the NAS is almost full", DiskFullText(d) + ".", ToolTipIcon.Warning, ("Open Ballast", Notifier.OpenArgument));
 
     public void NotifyRelease(string version) =>
         _notifier.Show($"Ballast {version} is out", "Download it from GitHub, or open Ballast for the link.", ToolTipIcon.Info, ("Download", "update"));

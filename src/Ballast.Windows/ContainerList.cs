@@ -1,6 +1,7 @@
 // Ballast for Windows — GPL-3.0.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Drawing.Drawing2D;
 
 namespace Ballast.Windows;
@@ -167,7 +168,16 @@ internal sealed class ContainerList : Control
         }
 
         var sub = busy ? "Working…" : Subtitle(c, a, update);
-        TextRenderer.DrawText(g, sub, subFont, new Rectangle(textLeft, r.Y + (int)(24 * Dpi), textWidth, (int)(17 * Dpi)),
+        var subRect = new Rectangle(textLeft, r.Y + (int)(24 * Dpi), textWidth, (int)(17 * Dpi));
+        if (up && _app.Stats.TryGetValue(c.Id, out var stats))
+        {
+            // "3% · 412 MB", right-aligned; the subtitle gives way.
+            var usage = $"{stats.CpuPercent.ToString("0", CultureInfo.InvariantCulture)}% · {ByteSize.Format(stats.MemoryBytes)}";
+            var flags = TextFormatFlags.Right | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine;
+            TextRenderer.DrawText(g, usage, subFont, subRect, _theme.SubtleText, flags);
+            subRect.Width -= TextRenderer.MeasureText(g, usage, subFont, subRect.Size, flags).Width + (int)(8 * Dpi);
+        }
+        TextRenderer.DrawText(g, sub, subFont, subRect,
             _theme.SubtleText, TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
         if (!hovered) return;

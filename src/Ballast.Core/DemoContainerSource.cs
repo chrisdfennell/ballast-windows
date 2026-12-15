@@ -138,6 +138,37 @@ public sealed class DemoContainerSource : IContainerSource
         return string.Join('\n', lines) + "\n";
     }
 
+    /// <summary>A stats record for each running container, in the agent's wire format, the same figures each time.</summary>
+    public static string StatsText()
+    {
+        var lines = new List<string> { "#ballast 1" };
+        foreach (var c in AgentOutputParser.ParseList(ListText()).Containers.Where(c => c.State == DockerState.Running))
+        {
+            var random = new Random(c.Name.Length * 31 + c.Name[0]);
+            var cpu = c.Name == "plex" ? 12.4 : random.Next(0, 400) / 100.0;
+            var memory = c.Name == "plex" ? "1.21GiB" : $"{random.Next(40, 900)}MiB";
+            lines.Add(string.Join('\t', "\"stat\"", $"\"{c.Id}\"",
+                $"\"{cpu.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}%\"", $"\"{memory} / 15.5GiB\""));
+        }
+        lines.Add($"#end {lines.Count - 1}");
+        return string.Join('\n', lines) + "\n";
+    }
+
+    // 93% full with 120 GB free, so the demo shows the banner.
+    public const string DiskText = "#ballast 1\n\"disk\"\t\"/share/CACHEDEV1_DATA\"\t1840700269714\t1711851250834\n#end 1\n";
+
+    public async Task<Dictionary<string, ContainerStats>> StatsAsync()
+    {
+        await Task.Delay(150).ConfigureAwait(false);
+        return AgentOutputParser.ParseStats(StatsText());
+    }
+
+    public async Task<IReadOnlyList<DiskUsage>> DiskAsync()
+    {
+        await Task.Delay(150).ConfigureAwait(false);
+        return AgentOutputParser.ParseDisk(DiskText);
+    }
+
     public async Task<Dictionary<string, ContainerImage>> ImagesAsync()
     {
         await Task.Delay(150).ConfigureAwait(false);

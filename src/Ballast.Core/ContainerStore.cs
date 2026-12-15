@@ -440,6 +440,9 @@ public sealed class ContainerStore
     /// <summary>A container's last log lines, by name, so a window follows it across a recreate.</summary>
     public Task<IReadOnlyList<LogLine>> LogsAsync(string containerName) => _makeSource(_settings).LogsAsync(containerName);
 
+    public Task<Dictionary<string, ContainerStats>> StatsAsync() => _makeSource(_settings).StatsAsync();
+    public Task<IReadOnlyList<DiskUsage>> DiskAsync() => _makeSource(_settings).DiskAsync();
+
     /// <summary>Runs the agent's check, for the Settings "Test connection" button.</summary>
     public async Task<(AgentCheck? Check, BallastException? Error)> TestConnectionAsync(AppSettings? candidate = null)
     {

@@ -14,6 +14,15 @@ public sealed record ContainerImage(string ImageId, IReadOnlyList<string> Digest
 
 public sealed record LogLine(DateTimeOffset? Time, string Text);
 
+/// <summary>One running container's CPU and memory use, as <c>ballast-agent stats</c> reports it. Zero when docker had no figure.</summary>
+public sealed record ContainerStats(string Id, double CpuPercent, long MemoryBytes, long MemoryLimitBytes);
+
+/// <summary>A filesystem holding Docker's data or a bind-mounted folder, as <c>ballast-agent disk</c> reports it.</summary>
+public sealed record DiskUsage(string Mount, long SizeBytes, long UsedBytes)
+{
+    public double Fraction => SizeBytes > 0 ? Math.Clamp((double)UsedBytes / SizeBytes, 0, 1) : 0;
+}
+
 public enum AgentParseErrorKind { MissingHeader, UnsupportedProtocol, Truncated, MissingTerminator, BadRecord }
 
 public sealed class AgentParseException(AgentParseErrorKind kind, string message) : Exception(message)
@@ -143,6 +152,85 @@ public static class AgentOutputParser
             if (digestsOf.TryGetValue(imageId, out var digests))
                 result[container] = new ContainerImage(imageId, digests);
         return result;
+    }
+
+    /// <summary>
+    /// Decodes <c>ballast-agent stats</c>: <c>"stat"</c>, the container id, then docker's own CPUPerc
+    /// (<c>"3.12%"</c>) and MemUsage (<c>"412MiB / 7.6GiB"</c>). Docker prints <c>--</c> for a container
+    /// it has no figure for yet; that reads as zero.
+    /// </summary>
+    public static Dictionary<string, ContainerStats> ParseStats(string text)
+    {
+        var result = new Dictionary<string, ContainerStats>();
+        foreach (var (fields, line) in Records(text, "stat", 4))
+        {
+            try
+            {
+                var id = DecodeString(fields[1]) ?? throw new FormatException("null id");
+                var cpu = DecodeString(fields[2]) ?? "";
+                var memory = (DecodeString(fields[3]) ?? "").Split('/');
+                result[id] = new ContainerStats(id,
+                    double.TryParse(cpu.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var p) ? p : 0,
+                    Bytes(memory[0]), memory.Length > 1 ? Bytes(memory[1]) : 0);
+            }
+            catch (Exception ex) when (ex is not AgentParseException) { throw Bad(line, ex.Message); }
+        }
+        return result;
+    }
+
+    /// <summary>Decodes <c>ballast-agent disk</c>: <c>"disk"</c>, the mount point, its size and the bytes used.</summary>
+    public static IReadOnlyList<DiskUsage> ParseDisk(string text)
+    {
+        var result = new List<DiskUsage>();
+        foreach (var (fields, line) in Records(text, "disk", 4))
+        {
+            try
+            {
+                result.Add(new DiskUsage(DecodeString(fields[1]) ?? throw new FormatException("null mount point"),
+                    long.Parse(fields[2], CultureInfo.InvariantCulture), long.Parse(fields[3], CultureInfo.InvariantCulture)));
+            }
+            catch (Exception ex) when (ex is not AgentParseException) { throw Bad(line, ex.Message); }
+        }
+        return result;
+    }
+
+    /// <summary>The fields of each record of one kind; newer agents may add kinds, which are skipped.</summary>
+    private static IEnumerable<(string[] Fields, int Line)> Records(string text, string kind, int fieldCount)
+    {
+        var (_, _, records) = Frame(text);
+        for (var i = 0; i < records.Count; i++)
+        {
+            var fields = records[i].Split('\t');
+            string? recordKind;
+            try { recordKind = DecodeString(fields[0]); }
+            catch (JsonException ex) { throw Bad(i + 1, ex.Message); }
+            if (recordKind != kind) continue;
+            if (fields.Length != fieldCount) throw Bad(i + 1, $"expected {fieldCount} fields, found {fields.Length}");
+            yield return (fields, i + 1);
+        }
+    }
+
+    private static readonly Dictionary<string, long> Units = new(StringComparer.Ordinal)
+    {
+        ["B"] = 1,
+        ["KiB"] = 1L << 10,
+        ["MiB"] = 1L << 20,
+        ["GiB"] = 1L << 30,
+        ["TiB"] = 1L << 40,
+        ["kB"] = 1_000,
+        ["MB"] = 1_000_000,
+        ["GB"] = 1_000_000_000,
+        ["TB"] = 1_000_000_000_000,
+    };
+
+    private static readonly Regex Size = new(@"^([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)$", RegexOptions.Compiled);
+
+    /// <summary>Docker's sizes, <c>412MiB</c> or <c>100kB</c>. <c>--</c> or anything unknown reads as zero.</summary>
+    private static long Bytes(string text)
+    {
+        var m = Size.Match(text.Trim());
+        if (!m.Success || !Units.TryGetValue(m.Groups[2].Value, out var unit)) return 0;
+        return (long)(double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * unit);
     }
 
     private static (int Version, List<string> Warnings, List<string> Records) Frame(string text)

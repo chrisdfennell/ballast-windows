@@ -21,6 +21,7 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _autoRefresh = new() { Text = "Refresh automatically every", AutoSize = true };
     private readonly NumericUpDown _interval = new() { Minimum = 10, Maximum = 3600, Increment = 5, Width = 70 };
     private readonly TextBox _hotkey = new() { Width = 160 };
+    private readonly NumericUpDown _diskWarning = new() { Minimum = 50, Maximum = 99, Width = 60 };
     private readonly ComboBox _sort = new() { DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly CheckBox _shortNames = new() { Text = "Shorten names inside a compose stack (immich-server shows as server)", AutoSize = true };
     private readonly CheckBox _probe = new() { Text = "Also check that each web page answers (marks a container as degraded if not)", AutoSize = true };
@@ -184,6 +185,11 @@ internal sealed class SettingsForm : Form
         Row(grid, null, _shortNames);
         Row(grid, null, _probe);
         Row(grid, null, _notify);
+        var disk = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        disk.Controls.Add(new Label { Text = "Warn me when a disk on the NAS is", AutoSize = true, Margin = new Padding(3, 6, 3, 3) });
+        disk.Controls.Add(_diskWarning);
+        disk.Controls.Add(new Label { Text = "% full", AutoSize = true, Margin = new Padding(3, 6, 3, 3) });
+        Row(grid, null, disk);
         Row(grid, null, _updates);
         Row(grid, null, _appUpdates);
         Row(grid, null, _startup);
@@ -268,6 +274,7 @@ internal sealed class SettingsForm : Form
         _shortNames.Checked = s.HideProjectNames;
         _probe.Checked = s.ProbeEnabled;
         _notify.Checked = s.NotifyOnUnexpectedExit;
+        _diskWarning.Value = Math.Clamp(s.DiskWarningPercent, 50, 99);
         _updates.Checked = s.ImageUpdateChecksEnabled;
         _appUpdates.Checked = s.CheckForAppUpdates;
         _appUpdates.Enabled = !_app.Demo;
@@ -345,6 +352,7 @@ internal sealed class SettingsForm : Form
         s.HideProjectNames = _shortNames.Checked;
         s.ProbeEnabled = _probe.Checked;
         s.NotifyOnUnexpectedExit = _notify.Checked;
+        s.DiskWarningPercent = (int)_diskWarning.Value;
         s.ImageUpdateChecksEnabled = _updates.Checked;
         s.CheckForAppUpdates = _appUpdates.Checked;
         s.StartWithWindows = _startup.Checked;

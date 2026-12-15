@@ -31,6 +31,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 - **One click** to open a container's web UI, or to start, stop and restart it. Right-click a project's header to restart, stop or start all of its containers shown in the list.
 - **Logs** for any container, running or stopped: the last 500 lines, with a filter and Follow.
 - **A shell in any running container**, in Windows Terminal, over your own SSH key.
+- **CPU and memory** of each running container in the list, and a **warning when a disk on the NAS is nearly full**.
 - **Image updates** flagged per container, with the `docker compose pull && up -d` line ready to copy.
 - **History** of crashes, restarts, stops and updates, and a tray dot that turns amber or red when something isn't healthy.
 - **A Windows notification when a container crashes**, with **Restart** and **Logs** buttons on it.
@@ -147,6 +148,8 @@ What the wizard does differently for each NAS, and what it can't do for you:
 - **Open a shell** (row menu, running containers) opens a new Windows Terminal tab (or, if Windows Terminal isn't installed, an ssh window that stays open after an error so you can read it) with `docker exec -it` into the container, bash if it has it, otherwise sh. It is your own SSH session with your own key, not the agent: when Ballast uses sudo, sudo may ask for your password there.
 - **Right-click a project's header** (shown when containers are grouped by Compose project) for *Restart all* and *Stop all…* on the Running tab, or *Start all* on the Stopped tab. They act on that project's containers shown under the header, so a filter you typed narrows them too, and hidden containers are never touched. The containers go one after another, each row showing its progress, and anything that failed is listed in one message at the end.
 - The tray icon gets an amber or red dot when something that should be running isn't healthy.
+- While the list is open, each running container shows its CPU and memory use on the right of its second line (`3% · 412 MB`), read with each refresh. Nothing shows there when the agent can't say, for example an agent installed on the NAS (Installed mode) from before Ballast 1.3: run *Set up…* again to update it.
+- About every 15 minutes, with a refresh, Ballast checks how full the NAS's disks are: the ones Docker keeps its data on and the ones holding folders mounted into containers. A disk at or over the warning level (90% unless you change it under *Settings > General*) gets a line at the top of the list (`/share/CACHEDEV1_DATA is 93% full, 120 GB free`) and one Windows notification. It notifies again only after that disk has dropped 5 points below the level and filled up again.
 - When a container stops unexpectedly, a Windows notification says which one and why. **Restart** and **Logs** on the notification act on that container; clicking the notification itself opens the list. Several at once share one notification with *Open Ballast*, and the one for a new version of Ballast has **Download**. Turn them off under *Settings > General*, or for one container with *Don't notify me about this one* in its row menu.
 
 ### Container labels
@@ -173,7 +176,7 @@ Ballast stores no passwords: the setup wizard uses your NAS password once and fo
 Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
 
 1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
-2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, checks its CPU, memory and disk figures, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
 3. The exe, the installer and the checksums are kept with each run under *Actions*.
 
 Screenshots are only taken when you start a build by hand (*Actions* > *Build* > *Run workflow*) or push a release tag. That run also saves each window in light and dark mode and puts the pictures on the `screenshots` branch, which the README shows.
