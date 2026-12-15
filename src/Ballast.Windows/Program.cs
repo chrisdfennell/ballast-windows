@@ -84,6 +84,32 @@ internal static class SmokeTest
             steps.Enqueue(("history", () => app.ShowHistory()));
             Shot("history", () => Open<HistoryForm>());
 
+            steps.Enqueue(("logs", () =>
+            {
+                Wait(() => app.Store.Containers.Count > 0, "the demo containers");
+                var plex = app.Store.Containers.First(c => c.Name == "plex");
+                app.ShowLogs(plex);
+                app.ShowLogs(plex); // asking again brings the same window forward
+                if (Application.OpenForms.OfType<LogsForm>().Count() != 1) throw new InvalidOperationException("A second logs window opened for plex");
+                Wait(() => Open<LogsForm>()!.ShownText.Split('\n').Length == 40, "plex's demo log");
+            }));
+            Shot("logs", () => Open<LogsForm>());
+            steps.Enqueue(("logs: old agent, removed container", () =>
+            {
+                Open<LogsForm>()?.Close();
+                // The errors as the agent words them, through the same classification a real run uses.
+                foreach (var (stderr, code, text) in new[]
+                {
+                    ("ballast: usage: ballast-agent {list|images|check|version|start|stop|restart <container>}", 2, LogsForm.AgentOutdatedText),
+                    ("ballast: no-such-container", 6, LogsForm.GoneText),
+                })
+                {
+                    using var form = new LogsForm(Theme.Current(), "test", () => Task.FromException<IReadOnlyList<LogLine>>(BallastException.Classify(code, stderr, false)));
+                    form.Show();
+                    Wait(() => form.ShownText == text, $"\"{text}\"");
+                }
+            }));
+
             // The setup wizard. Its first pages open directly. The rest only have something to show during
             // a run, so the demo NAS gets three, with the wizard's own main button pressed as a user would:
             // one with the password it refuses (back to Sign in), one with no Docker (the failure page), one

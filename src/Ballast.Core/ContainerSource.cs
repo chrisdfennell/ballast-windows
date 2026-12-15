@@ -34,6 +34,7 @@ public interface IContainerSource
     /// <summary>The image each container was created from, keyed by container id.</summary>
     Task<Dictionary<string, ContainerImage>> ImagesAsync();
     Task PerformAsync(ContainerAction action, string container);
+    Task<IReadOnlyList<LogLine>> LogsAsync(string container);
 }
 
 public sealed record ProcessResult(int ExitCode, string Stdout, string Stderr, bool TimedOut, bool LaunchFailed = false);

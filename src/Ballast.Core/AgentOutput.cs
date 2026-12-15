@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Ballast.Core;
 
@@ -10,6 +11,8 @@ public sealed record AgentListOutput(int ProtocolVersion, IReadOnlyList<Containe
 
 /// <summary>The image a container was created from, as <c>ballast-agent images</c> reports it.</summary>
 public sealed record ContainerImage(string ImageId, IReadOnlyList<string> Digests);
+
+public sealed record LogLine(DateTimeOffset? Time, string Text);
 
 public enum AgentParseErrorKind { MissingHeader, UnsupportedProtocol, Truncated, MissingTerminator, BadRecord }
 
@@ -42,6 +45,49 @@ public static class AgentOutputParser
     /// Decodes <c>ballast-agent images</c> into each container's image, keyed by
     /// container id. A container whose image couldn't be inspected is left out.
     /// </summary>
+    /// <summary>
+    /// Decodes <c>ballast-agent logs</c>: the header, the log lines as docker printed them
+    /// (<c>--timestamps</c>), and <c>#end &lt;count&gt;</c>. A log line may itself look like
+    /// <c>#end 5</c>, so only the last non-empty line ends the output.
+    /// </summary>
+    public static IReadOnlyList<LogLine> ParseLogs(string output)
+    {
+        var lines = output.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        while (lines.Count > 0 && lines[^1].Length == 0) lines.RemoveAt(lines.Count - 1);
+
+        if (lines.Count == 0 || !int.TryParse(lines[0].StartsWith("#ballast ", StringComparison.Ordinal) ? lines[0]["#ballast ".Length..].Trim() : "",
+                NumberStyles.Integer, CultureInfo.InvariantCulture, out var version))
+            throw new AgentParseException(AgentParseErrorKind.MissingHeader, "missing #ballast header");
+        if (version != SupportedProtocolVersion)
+            throw new AgentParseException(AgentParseErrorKind.UnsupportedProtocol,
+                $"agent speaks protocol {version}; this app supports {SupportedProtocolVersion}");
+
+        var last = lines.Count > 1 ? lines[^1] : "";
+        if (!last.StartsWith("#end ", StringComparison.Ordinal)
+            || !int.TryParse(last["#end ".Length..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var declared)
+            || declared != lines.Count - 2)
+            throw new AgentParseException(AgentParseErrorKind.Truncated, "output was cut off (connection dropped?)");
+
+        var result = new List<LogLine>(declared);
+        foreach (var raw in lines.Skip(1).Take(declared))
+        {
+            var line = raw.Replace("\r", "");
+            DateTimeOffset? time = null;
+            var stamp = LogTimestamp.Match(line);
+            if (stamp.Success && DockerTimestamp.Parse(stamp.Groups[1].Value) is { } t)
+            {
+                time = t;
+                line = line[stamp.Length..];
+            }
+            result.Add(new LogLine(time, AnsiEscape.Replace(line, "")));
+        }
+        return result;
+    }
+
+    private static readonly Regex LogTimestamp = new(@"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) ?", RegexOptions.Compiled);
+    // CSI sequences (colors, cursor moves), OSC sequences (titles, links) and the two-byte ones.
+    private static readonly Regex AnsiEscape = new(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[@-Z\\-_])", RegexOptions.Compiled);
+
     public static Dictionary<string, ContainerImage> ParseImages(string text)
     {
         var (_, _, records) = Frame(text);

@@ -333,6 +333,10 @@ internal sealed class ContainerList : Control
                 if (_app.Store.PrimaryEndpoint(c) is not null) OpenPrimary(c);
                 e.Handled = true;
                 break;
+            case Keys.L when e.Control && _selected >= 0:
+                _app.ShowLogs(_rows[_selected].Container!);
+                e.Handled = true;
+                break;
             case Keys.Apps when _selected >= 0:
                 BuildMenu(_rows[_selected].Container!).Show(this, new Point((int)(40 * Dpi), RowTop(_selected) + RowHeight));
                 e.Handled = true;
@@ -394,6 +398,10 @@ internal sealed class ContainerList : Control
                 menu.Items.Add($"Open port {other.HostPort?.ToString() ?? other.Url.Port.ToString()}", null, (_, _) => Open(other.Url));
             menu.Items.Add(new ToolStripSeparator());
         }
+
+        // Stopped containers too: their last lines usually say why they stopped.
+        menu.Items.Add(new ToolStripMenuItem("Logs", null, (_, _) => _app.ShowLogs(c)) { ShortcutKeyDisplayString = "Ctrl+L" });
+        menu.Items.Add(new ToolStripSeparator());
 
         if (up)
         {

@@ -414,6 +414,9 @@ public sealed class ContainerStore
 
     public void DismissActionError() { ActionError = null; OnChanged(); }
 
+    /// <summary>A container's last log lines, by name, so a window follows it across a recreate.</summary>
+    public Task<IReadOnlyList<LogLine>> LogsAsync(string containerName) => _makeSource(_settings).LogsAsync(containerName);
+
     /// <summary>Runs the agent's check, for the Settings "Test connection" button.</summary>
     public async Task<(AgentCheck? Check, BallastException? Error)> TestConnectionAsync(AppSettings? candidate = null)
     {

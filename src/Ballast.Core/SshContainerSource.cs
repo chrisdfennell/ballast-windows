@@ -74,6 +74,13 @@ public sealed class SshContainerSource : IContainerSource
 
     public async Task<AgentCheck> CheckAsync() => ParseCheck(await RunAgentAsync("check").ConfigureAwait(false));
 
+    public async Task<IReadOnlyList<LogLine>> LogsAsync(string container)
+    {
+        var output = await RunAgentAsync("logs", container, TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+        try { return AgentOutputParser.ParseLogs(output); }
+        catch (AgentParseException e) { throw BallastException.FromParse(e); }
+    }
+
     public async Task<Dictionary<string, ContainerImage>> ImagesAsync()
     {
         var output = await RunAgentAsync("images").ConfigureAwait(false);

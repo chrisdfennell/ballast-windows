@@ -28,6 +28,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     private SettingsForm? _settingsForm;
     private SetupWizardForm? _setupForm;
     private HistoryForm? _historyForm;
+    private readonly Dictionary<string, LogsForm> _logsForms = [];
     private Icon? _currentIcon;
     private (ServiceStatus? Status, int Problems, bool Busy, int Size) _iconKey = (null, -1, false, 0);
     private bool _quitting;
@@ -369,6 +370,24 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _historyForm.Activate();
     }
 
+    /// <summary>One log window per container: asking again brings the open one forward.</summary>
+    public void ShowLogs(Container c)
+    {
+        _popup?.Hide();
+        if (_logsForms.TryGetValue(c.Name, out var open) && !open.IsDisposed)
+        {
+            if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+            open.Activate();
+            return;
+        }
+        var name = c.Name;
+        var form = new LogsForm(Theme.Current(), c.DisplayName, () => Store.LogsAsync(name));
+        form.FormClosed += (_, _) => _logsForms.Remove(name);
+        _logsForms[name] = form;
+        form.Show();
+        form.Activate();
+    }
+
     /// <summary>Called by the Settings window after saving.</summary>
     public void SettingsChanged()
     {
@@ -430,6 +449,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _settingsForm?.Dispose();
         _setupForm?.Dispose();
         _historyForm?.Dispose();
+        foreach (var logs in _logsForms.Values.ToList()) logs.Dispose();
         _registry?.Dispose();
         _github?.Dispose();
         _showSignal.Set();

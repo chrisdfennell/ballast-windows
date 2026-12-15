@@ -66,6 +66,54 @@ public class ParserTests
     }
 }
 
+public class LogsParserTests
+{
+    [Fact]
+    public void ParseLogsKeepsHashEndInsideLog()
+    {
+        // Only the last line ends the output, even with Windows line endings and no newline after it.
+        var lines = AgentOutputParser.ParseLogs("#ballast 1\r\nfirst\r\n#end 5\r\n#ballast 1\r\nlast\r\n#end 4");
+        Assert.Equal(["first", "#end 5", "#ballast 1", "last"], lines.Select(l => l.Text));
+    }
+
+    [Theory]
+    [InlineData("#ballast 1\none\ntwo\n")]          // connection dropped before the terminator
+    [InlineData("#ballast 1\none\n#end 2\n")]       // a line went missing
+    [InlineData("#ballast 1\none\n#end 1\nmore\n")] // terminator not last
+    [InlineData("one\ntwo\n#end 2\n")]              // no header
+    public void ParseLogsRejectsCutOffOutput(string text)
+    {
+        var e = Assert.Throws<AgentParseException>(() => AgentOutputParser.ParseLogs(text));
+        if (text.StartsWith('#')) Assert.Contains("output was cut off", e.Message);
+    }
+
+    [Fact]
+    public void ParseLogsReadsTimestamps()
+    {
+        var lines = AgentOutputParser.ParseLogs(
+            "#ballast 1\n2026-12-15T08:14:22.123456789Z \u001b[32mready\u001b[0m\r\nno time here\n\n#end 3\n");
+        Assert.Equal(3, lines.Count);
+        Assert.Equal(new DateTimeOffset(2026, 12, 15, 8, 14, 22, TimeSpan.Zero).AddTicks(1234567), lines[0].Time);
+        Assert.Equal("ready", lines[0].Text);
+        Assert.Null(lines[1].Time);
+        Assert.Equal("no time here", lines[1].Text);
+        Assert.Equal("", lines[2].Text);
+    }
+
+    [Fact]
+    public void ParseLogsAcceptsAnEmptyLog() => Assert.Empty(AgentOutputParser.ParseLogs("#ballast 1\n#end 0\n"));
+
+    [Fact]
+    public async Task DemoLogsAreBelievable()
+    {
+        var lines = await new DemoContainerSource().LogsAsync("plex");
+        Assert.InRange(lines.Count, 30, 60);
+        Assert.All(lines, l => Assert.NotNull(l.Time));
+        var gone = await Assert.ThrowsAsync<BallastException>(() => new DemoContainerSource().LogsAsync("nope"));
+        Assert.StartsWith("no-such-container", gone.Detail);
+    }
+}
+
 public class ServiceUrlTests
 {
     [Fact]
@@ -352,6 +400,7 @@ public class AgentScriptTests
             "  ps) case \"$*\" in *format*) cat \"$here/names.txt\" ;; *) cat \"$here/ids.txt\" ;; esac ;;",
             "  inspect) cat \"$here/rows.txt\" ;;",
             "  start|stop|restart) echo \"$2\" ;;",
+            "  logs) printf '2026-12-15T08:00:00.000000001Z starting\\n2026-12-15T08:00:01.5Z \\033[32mready\\033[0m\\n2026-12-15T08:00:02Z listening on :8080\\n' ;;",
             "  *) echo \"fake docker: $*\" >&2; exit 1 ;;",
             "esac", ""));
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(dir, "docker"), (UnixFileMode)0b111_101_101);
@@ -383,6 +432,29 @@ public class AgentScriptTests
         var (code, _, stderr) = Run(FakeDocker(), "stop", "../etc");
         Assert.NotEqual(0, code);
         Assert.Contains("ballast:", stderr);
+    }
+
+    [Fact]
+    public void InlineAgentPrintsLogs()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (code, stdout, stderr) = Run(FakeDocker(), "logs", "immich-server");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
+        var lines = AgentOutputParser.ParseLogs(stdout);
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("ready", lines[1].Text);
+        Assert.DoesNotContain(lines, l => l.Text.Contains('\u001b'));
+        Assert.All(lines, l => Assert.NotNull(l.Time));
+    }
+
+    [Fact]
+    public void InlineAgentRefusesLogsForUnknownContainer()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (code, stdout, stderr) = Run(FakeDocker(), "logs", "gone-away.1");
+        Assert.NotEqual(0, code);
+        Assert.Contains("ballast: no-such-container", stderr);
+        Assert.DoesNotContain("#ballast", stdout);
     }
 
     [Fact]

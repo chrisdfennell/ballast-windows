@@ -63,6 +63,81 @@ public sealed class DemoContainerSource : IContainerSource
     public Task<AgentCheck> CheckAsync() =>
         Task.FromResult(new AgentCheck(1, "/usr/local/bin/docker", "24.0.2", "(demo)", 0));
 
+    public async Task<IReadOnlyList<LogLine>> LogsAsync(string container)
+    {
+        await Task.Delay(150).ConfigureAwait(false);
+        var row = Rows.FirstOrDefault(r => r[1] == container || string.Concat(Enumerable.Repeat(r[0], 32)) == container)
+            ?? throw BallastException.Classify(6, "ballast: no-such-container", false);
+        return AgentOutputParser.ParseLogs(LogsText(row[1], DateTimeOffset.UtcNow));
+    }
+
+    private static readonly Dictionary<string, string[]> LogTemplates = new()
+    {
+        ["plex"] =
+        [
+            "Plex Media Server is ready",
+            "Scanning library section 1 (Movies): {0} items checked",
+            "Transcoder: 1080p to 720p for client 'Living Room TV'",
+            "Refreshing metadata for 'The Expanse', {0} episodes",
+            "Database optimized in 0.{0}s",
+            "GET /library/sections 200 in {0}ms",
+        ],
+        ["immich-server"] =
+        [
+            "[Nest] 7  - LOG [Api:EventRepository] Websocket connect: {0}",
+            "[Nest] 7  - LOG [Microservices:JobService] Thumbnails generated for {0} assets",
+            "[Nest] 7  - LOG [Microservices:MetadataService] Metadata extracted for {0} assets",
+            "[Nest] 7  - WARN [Api:AuthService] Session expired for a mobile client",
+            "[Nest] 7  - LOG [Api:Bootstrap] Immich Server is listening on http://[::1]:2283",
+        ],
+        ["immich-postgres"] =
+        [
+            "LOG:  checkpoint starting: time",
+            "LOG:  checkpoint complete: wrote {0} buffers (1.2%)",
+            "WARNING:  could not open statistics file \"pg_stat_tmp/global.stat\": Operation not permitted",
+            "LOG:  automatic vacuum of table \"immich.public.assets\": index scans: 1",
+            "FATAL:  terminating connection due to idle-session timeout",
+        ],
+        ["homeassistant"] =
+        [
+            "INFO (MainThread) [homeassistant.bootstrap] Home Assistant initialized in {0}.4s",
+            "WARNING (MainThread) [homeassistant.components.zha] Coordinator not responding, retrying",
+            "ERROR (MainThread) [homeassistant.setup] Setup failed for 'zwave_js': Unable to connect",
+            "INFO (MainThread) [homeassistant.core] Starting Home Assistant",
+            "ERROR (MainThread) [homeassistant.runner] Error doing job: Task exception was never retrieved",
+        ],
+    };
+
+    private static readonly string[] GenericLog =
+    [
+        "[info] GET /api/v3/system/status 200 {0}ms",
+        "[info] Housekeeping: removed {0} old entries",
+        "[info] RSS sync started",
+        "[info] RSS sync finished: {0} releases found, 0 grabbed",
+        "[warn] Indexer 'example' returned no results",
+        "[info] Checking for updates",
+    ];
+
+    /// <summary>
+    /// The last 40 lines of a pretend log, one every 37 seconds up to now. A moment always has the
+    /// same line, so following the log adds new lines at the bottom as time goes by.
+    /// </summary>
+    public static string LogsText(string name, DateTimeOffset now)
+    {
+        const int step = 37, count = 40;
+        var templates = LogTemplates.GetValueOrDefault(name, GenericLog);
+        var lines = new List<string> { "#ballast 1" };
+        var last = now.ToUnixTimeSeconds() / step;
+        for (var slot = last - count + 1; slot <= last; slot++)
+        {
+            var random = new Random((int)slot);
+            var text = string.Format(System.Globalization.CultureInfo.InvariantCulture, templates[random.Next(templates.Length)], random.Next(2, 900));
+            lines.Add($"{DateTimeOffset.FromUnixTimeSeconds(slot * step).AddMilliseconds(random.Next(1000)).UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffffff}Z {text}");
+        }
+        lines.Add($"#end {count}");
+        return string.Join('\n', lines) + "\n";
+    }
+
     public async Task<Dictionary<string, ContainerImage>> ImagesAsync()
     {
         await Task.Delay(150).ConfigureAwait(false);

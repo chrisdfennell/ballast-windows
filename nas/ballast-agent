@@ -6,6 +6,7 @@
 # (Container Station), Asustor, Unraid, TrueNAS SCALE, OpenMediaVault and
 # plain Linux as well as Synology. Can also be piped over SSH and run with
 # `sh -s -- <subcommand>`, with nothing installed. Protocol unchanged.
+# 2026-12-15: adds the read-only `logs <container>`.
 #
 # Installed on the Synology at /usr/local/bin/ballast-agent, owned root:root,
 # mode 0755, and invoked over SSH as:
@@ -15,7 +16,7 @@
 # This script exists so the sudoers grant can be scoped to one auditable,
 # narrow command surface instead of to the whole docker binary.
 #
-# Most subcommands only read — `list`, `images`, `check`, `version`. `start`,
+# Most subcommands only read — `list`, `images`, `logs`, `check`, `version`. `start`,
 # `stop` and `restart` change container
 # state, and are the only mutating operations here. Each validates its
 # argument against the live container list before passing it to docker, so a
@@ -244,6 +245,33 @@ cmd_lifecycle() {
     fi
 }
 
+# The last 500 lines of one container's log, its stdout and stderr together,
+# each cut to 2000 characters, with docker's own timestamps. Read-only, and the
+# container is resolved like start/stop, so only a real container reaches
+# docker. A log line can look like anything, `#end 5` included: the client
+# only trusts the terminator on the very last line.
+cmd_logs() {
+    id=$(resolve_container "$1")
+    [ -n "$id" ] || die "no-such-container" 6
+
+    log_file=$(mktemp 2>/dev/null || echo "/tmp/ballast-agent-logs.$$")
+    if ! "$DOCKER" logs --tail 500 --timestamps "$id" >"$log_file" 2>&1; then
+        reason=$(head -1 "$log_file" | tr -d '\r' | cut -c1-200)
+        rm -f "$log_file"
+        # Removed between being resolved and being read.
+        case "$reason" in *"No such container"*) die "no-such-container" 6 ;; esac
+        die "logs-failed: ${reason:-unknown error}" 7
+    fi
+
+    # cut ends every line with a newline, the last one too, so wc counts them all.
+    cut -c1-2000 "$log_file" >"$log_file.cut"
+    echo "#ballast $PROTOCOL_VERSION"
+    cat "$log_file.cut"
+    lines=$(wc -l <"$log_file.cut" | tr -d ' ')
+    rm -f "$log_file" "$log_file.cut"
+    echo "#end $lines"
+}
+
 cmd_check() {
     echo "#ballast $PROTOCOL_VERSION"
     echo "docker-path $DOCKER"
@@ -266,5 +294,6 @@ case "${1:-}" in
     version) echo "$PROTOCOL_VERSION" ;;
     start|stop|restart)
              cmd_lifecycle "$1" "${2:-}" ;;
-    *)       die "usage: ballast-agent {list|images|check|version|start|stop|restart <container>}" 2 ;;
+    logs)    cmd_logs "${2:-}" ;;
+    *)       die "usage: ballast-agent {list|images|check|version|start|stop|restart|logs <container>}" 2 ;;
 esac </dev/null
