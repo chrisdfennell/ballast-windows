@@ -550,9 +550,7 @@ public class AgentScriptTests
         var dir = FakeDocker();
         File.WriteAllText(Path.Combine(dir, "long"), "");
         var (code, stdout, stderr) = Run(dir, "logs", "plex");
-        Assert.True(code == 0, $"exit {code}: {stderr}
-{ stdout}
-        ");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
         var lines = AgentOutputParser.ParseLogs(stdout);
         Assert.Equal(2, lines.Count);
         Assert.Equal("short", lines[0].Text);
