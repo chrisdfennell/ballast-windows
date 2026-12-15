@@ -35,6 +35,10 @@ public interface IContainerSource
     Task<Dictionary<string, ContainerImage>> ImagesAsync();
     Task PerformAsync(ContainerAction action, string container);
     Task<IReadOnlyList<LogLine>> LogsAsync(string container);
+    /// <summary>CPU and memory of each running container, keyed by container id.</summary>
+    Task<Dictionary<string, ContainerStats>> StatsAsync();
+    /// <summary>The filesystems holding Docker's data and the folders bind-mounted into containers.</summary>
+    Task<IReadOnlyList<DiskUsage>> DiskAsync();
 }
 
 public sealed record ProcessResult(int ExitCode, string Stdout, string Stderr, bool TimedOut, bool LaunchFailed = false);

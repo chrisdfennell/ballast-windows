@@ -13,25 +13,25 @@ public enum StepState { Running, Done, Failed, Skipped }
 public sealed record SetupRequest(NasType Nas, string Host, int Port, string User, string Password);
 
 /// <summary>
-/// A finished setup: what the check through ssh.exe found, and the settings it passed with. They are
-/// a copy with no file behind it (<c>Save()</c> on it does nothing): the caller puts them where it keeps its own.
+/// A finished setup: what the check through ssh.exe found, and the NAS it passed with: a new profile, or a
+/// copy of the one set up again with the same id. The caller adds it to <see cref="AppSettings.Nases"/> or replaces it there.
 /// </summary>
-public sealed record SetupResult(AppSettings Settings, AgentCheck Check, int? ContainerCount);
+public sealed record SetupResult(NasProfile Profile, AgentCheck Check, int? ContainerCount);
 
 /// <summary>
 /// Runs setup for one NAS: signs in once with the password, puts Ballast's key on the NAS, installs
 /// the agent where that NAS needs it, and proves the result with the same check a refresh makes.
-/// It saves nothing: the caller saves <see cref="SetupResult.Settings"/> when <see cref="RunAsync"/> returns.
+/// It saves nothing: the caller saves <see cref="SetupResult.Profile"/> when <see cref="RunAsync"/> returns.
 /// <see cref="Progress"/> and the two questions arrive on the context <see cref="RunAsync"/> was called
 /// from, so a window that calls it from its own thread hears them there.
 /// </summary>
-/// <param name="check">The everyday check, through ssh.exe with the key, for the settings about to be saved.</param>
+/// <param name="check">The everyday check, through ssh.exe with the key, for the NAS about to be saved.</param>
 /// <param name="countContainers">How many containers a refresh with those settings lists; null when it can't say.</param>
 public sealed class SetupRunner(
     INasConnector nas,
     ILocalSsh local,
-    Func<AppSettings, CancellationToken, Task<AgentCheck>> check,
-    Func<AppSettings, CancellationToken, Task<int?>> countContainers)
+    Func<NasProfile, CancellationToken, Task<AgentCheck>> check,
+    Func<NasProfile, CancellationToken, Task<int?>> countContainers)
 {
     /// <summary>Each step as it starts and ends. The text is what a finished check found, or why a step failed.</summary>
     public event Action<SetupStep, StepState, string?>? Progress;
@@ -61,10 +61,10 @@ public sealed class SetupRunner(
     }
 
     /// <summary>
-    /// Runs every step and returns the settings to save: a copy of <paramref name="current"/>, which is
-    /// never changed. A step that fails throws a <see cref="SetupException"/> and nothing is returned.
+    /// Runs every step and returns the NAS to save: a copy of <paramref name="current"/> (the NAS being set up again,
+    /// which is never changed), or a new one when it is null. A step that fails throws a <see cref="SetupException"/> and nothing is returned.
     /// </summary>
-    public async Task<SetupResult> RunAsync(SetupRequest r, AppSettings current, CancellationToken ct)
+    public async Task<SetupResult> RunAsync(SetupRequest r, NasProfile? current, CancellationToken ct)
     {
         var step = SetupStep.SignIn;
         void Report(StepState state, string? text = null) => Progress?.Invoke(step, state, text);
@@ -111,12 +111,13 @@ public sealed class SetupRunner(
             }
             Report(StepState.Done);
 
-            var settings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(current))!;
+            var settings = current is null ? new NasProfile() : JsonSerializer.Deserialize<NasProfile>(JsonSerializer.Serialize(current))!;
             NasPreset.For(r.Nas).ApplyTo(settings);
             // ssh.exe takes a port only in the ssh:// form, where an IPv6 address needs brackets.
             settings.SshDestination = r.Port == 22 ? $"{r.User}@{r.Host}"
                 : $"ssh://{r.User}@{(r.Host.Contains(':') ? $"[{r.Host}]" : r.Host)}:{r.Port}";
             settings.ReachabilityPort = r.Port;
+            if (settings.Name.Trim().Length == 0) settings.Name = settings.EffectiveLanHost;
 
             // Finding out about sudo has no line of its own. When it stops setup, the Docker check is what failed.
             step = SetupStep.Check;
@@ -237,7 +238,7 @@ public sealed class SetupRunner(
     /// sudo and no password? Sets <c>UseSudo</c> to match. True when neither works and this kind of
     /// NAS gets the installed agent and its one-script sudo rule in that case.
     /// </summary>
-    private static async Task<bool> NeedsInstalledAgentAsync(INasSession session, SetupPlan plan, AppSettings settings, CancellationToken ct)
+    private static async Task<bool> NeedsInstalledAgentAsync(INasSession session, SetupPlan plan, NasProfile settings, CancellationToken ct)
     {
         // The agent's own check, sent the way a refresh sends it: it finds Docker and asks for its version.
         var direct = await session.RunAsync("sh -s -- check", BundledAgent.Script(), ct);
@@ -260,7 +261,7 @@ public sealed class SetupRunner(
     }
 
     /// <summary>The proof that everyday use will work: the real check, with the settings about to be saved.</summary>
-    private async Task<AgentCheck> CheckAsync(SetupRequest r, AppSettings settings, CancellationToken ct)
+    private async Task<AgentCheck> CheckAsync(SetupRequest r, NasProfile settings, CancellationToken ct)
     {
         try
         {

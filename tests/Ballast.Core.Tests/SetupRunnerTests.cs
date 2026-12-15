@@ -14,11 +14,11 @@ public sealed class SetupRunnerTests
     static readonly AgentCheck Docker = new(1, "/usr/bin/docker", "27.1", "(sent with each call)", 0);
 
     readonly List<(SetupStep Step, StepState State, string? Text)> _progress = [];
-    readonly List<AppSettings> _checked = [];
+    readonly List<NasProfile> _checked = [];
     readonly List<HostKeyInfo> _asked = [];
     readonly List<string> _pasted = [];
     FakeLocalSsh _local = new();
-    Func<AppSettings, Task<AgentCheck>> _check = _ => Task.FromResult(Docker);
+    Func<NasProfile, Task<AgentCheck>> _check = _ => Task.FromResult(Docker);
     Func<Task<int?>> _count = () => Task.FromResult<int?>(23);
     bool _trust = true, _pastedIt = true;
 
@@ -36,7 +36,7 @@ public sealed class SetupRunnerTests
     }
 
     Task<SetupResult> Run(INasConnector nas, NasType type, string user = "admin", int port = 22, CancellationToken ct = default) =>
-        Runner(nas).RunAsync(new SetupRequest(type, "nas", port, user, Password), new AppSettings(), ct);
+        Runner(nas).RunAsync(new SetupRequest(type, "nas", port, user, Password), null, ct);
 
     Task<SetupException> Fails(INasConnector nas, NasType type, CancellationToken ct = default) =>
         Assert.ThrowsAsync<SetupException>(() => Run(nas, type, ct: ct));
@@ -53,7 +53,7 @@ public sealed class SetupRunnerTests
     public async Task HappyPath_Qnap()
     {
         var nas = new FakeNasConnector();
-        var current = new AppSettings { SshDestination = "old@elsewhere", NasType = NasType.Synology, Hotkey = "Ctrl+Alt+N", HiddenContainers = ["plex"] };
+        var current = new NasProfile { Name = "Old NAS", SshDestination = "old@elsewhere", NasType = NasType.Synology, RemoteHost = "nas.tailnet" };
 
         var result = await Runner(nas).RunAsync(new SetupRequest(NasType.Qnap, "nas", 22, "admin", Password), current, default);
 
@@ -68,19 +68,20 @@ public sealed class SetupRunnerTests
         Assert.Equal(expected, Steps);
         Assert.Equal("Docker 27.1, 23 containers", _progress[^1].Text);
 
-        Assert.Equal("admin@nas", result.Settings.SshDestination);
-        Assert.Equal(NasType.Qnap, result.Settings.NasType);
-        Assert.Equal(AgentMode.Inline, result.Settings.AgentMode);
-        Assert.False(result.Settings.UseSudo); // Docker answered this account without sudo
+        Assert.Equal("admin@nas", result.Profile.SshDestination);
+        Assert.Equal(NasType.Qnap, result.Profile.NasType);
+        Assert.Equal(AgentMode.Inline, result.Profile.AgentMode);
+        Assert.False(result.Profile.UseSudo); // Docker answered this account without sudo
         Assert.Same(Docker, result.Check);
         Assert.Equal(23, result.ContainerCount);
-        Assert.Same(result.Settings, Assert.Single(_checked)); // what was checked is what comes back
+        Assert.Same(result.Profile, Assert.Single(_checked)); // what was checked is what comes back
         Assert.Equal(1, nas.SignIns);
 
-        // A copy: everything setup doesn't decide is kept, and the settings in use are untouched.
-        Assert.Equal("Ctrl+Alt+N", result.Settings.Hotkey);
-        Assert.Equal("plex", Assert.Single(result.Settings.HiddenContainers));
-        Assert.NotSame(current, result.Settings);
+        // A copy of the NAS being set up again: same id, everything setup doesn't decide is kept, the one in use untouched.
+        Assert.Equal(current.Id, result.Profile.Id);
+        Assert.Equal("Old NAS", result.Profile.Name);
+        Assert.Equal("nas.tailnet", result.Profile.RemoteHost);
+        Assert.NotSame(current, result.Profile);
         Assert.Equal("old@elsewhere", current.SshDestination);
         Assert.Equal(NasType.Synology, current.NasType);
         Assert.Equal(AgentMode.Installed, current.AgentMode);
@@ -90,6 +91,16 @@ public sealed class SetupRunnerTests
         Assert.Contains(("sh -s", SetupScripts.AddKeySimple(FakeLocalSsh.PublicKey)), nas.Commands);
         Assert.Empty(Sudo(nas));
         Assert.True(nas.Disposed);
+    }
+
+    [Fact]
+    public async Task NewNas_GetsItsOwnIdAndItsHostAsName()
+    {
+        var first = await Run(new FakeNasConnector(), NasType.Qnap);
+        var second = await Run(new FakeNasConnector(), NasType.Qnap);
+
+        Assert.NotEqual(first.Profile.Id, second.Profile.Id);
+        Assert.Equal("nas", first.Profile.Name);
     }
 
     [Fact]
@@ -111,10 +122,10 @@ public sealed class SetupRunnerTests
         Assert.Matches(@"cat > '/tmp/ballast-setup\.[a-z0-9]{8}/ballast-agent' <<", sudo[1].Command);
         Assert.Contains("sudo -S -p '' sh install.sh; rc=", sudo[1].Command);
 
-        Assert.Equal("chris@nas", result.Settings.SshDestination);
-        Assert.Equal(AgentMode.Installed, result.Settings.AgentMode);
-        Assert.True(result.Settings.UseSudo);
-        Assert.Equal(SshContainerSource.DefaultAgentPath, result.Settings.AgentPath);
+        Assert.Equal("chris@nas", result.Profile.SshDestination);
+        Assert.Equal(AgentMode.Installed, result.Profile.AgentMode);
+        Assert.True(result.Profile.UseSudo);
+        Assert.Equal(SshContainerSource.DefaultAgentPath, result.Profile.AgentPath);
         Assert.Contains((SetupStep.InstallAgent, StepState.Running), Steps);
         Assert.Contains((SetupStep.InstallAgent, StepState.Done), Steps);
         // An Installed NAS always goes through the agent's sudo rule: nothing to find out first.
@@ -124,11 +135,11 @@ public sealed class SetupRunnerTests
     [Fact]
     public async Task InstallingTheAgent_PointsTheSettingsAtIt()
     {
-        var current = new AppSettings { AgentPath = "/opt/old/ballast-agent" };
+        var current = new NasProfile { AgentPath = "/opt/old/ballast-agent" };
 
         var result = await Runner(new FakeNasConnector()).RunAsync(new SetupRequest(NasType.Linux, "nas", 22, "chris", Password), current, default);
 
-        Assert.Equal(SshContainerSource.DefaultAgentPath, result.Settings.AgentPath); // where install.sh puts it
+        Assert.Equal(SshContainerSource.DefaultAgentPath, result.Profile.AgentPath); // where install.sh puts it
         Assert.Equal("/opt/old/ballast-agent", current.AgentPath);
     }
 
@@ -137,9 +148,9 @@ public sealed class SetupRunnerTests
     {
         var result = await Run(new FakeNasConnector(), NasType.Qnap, port: 2222);
 
-        Assert.Equal("ssh://admin@nas:2222", result.Settings.SshDestination);
+        Assert.Equal("ssh://admin@nas:2222", result.Profile.SshDestination);
         Assert.Equal(("nas", 2222), Assert.Single(_local.Trusted.Select(t => (t.Host, t.Port))));
-        Assert.Equal(2222, result.Settings.ReachabilityPort); // the port that is known to answer
+        Assert.Equal(2222, result.Profile.ReachabilityPort); // the port that is known to answer
     }
 
     [Fact]
@@ -147,11 +158,11 @@ public sealed class SetupRunnerTests
     {
         var runner = Runner(new FakeNasConnector());
 
-        var other = await runner.RunAsync(new SetupRequest(NasType.Qnap, "fd00::5", 2222, "admin", Password), new AppSettings(), default);
-        var standard = await runner.RunAsync(new SetupRequest(NasType.Qnap, "fd00::5", 22, "admin", Password), new AppSettings(), default);
+        var other = await runner.RunAsync(new SetupRequest(NasType.Qnap, "fd00::5", 2222, "admin", Password), null, default);
+        var standard = await runner.RunAsync(new SetupRequest(NasType.Qnap, "fd00::5", 22, "admin", Password), null, default);
 
-        Assert.Equal("ssh://admin@[fd00::5]:2222", other.Settings.SshDestination);
-        Assert.Equal("admin@fd00::5", standard.Settings.SshDestination);
+        Assert.Equal("ssh://admin@[fd00::5]:2222", other.Profile.SshDestination);
+        Assert.Equal("admin@fd00::5", standard.Profile.SshDestination);
     }
 
     // ---- the host key ----
@@ -247,8 +258,8 @@ public sealed class SetupRunnerTests
     {
         var result = await Run(new FakeNasConnector { DockerNeedsSudo = true, PasswordlessSudo = true }, NasType.TrueNas);
 
-        Assert.True(result.Settings.UseSudo);
-        Assert.Equal(AgentMode.Inline, result.Settings.AgentMode);
+        Assert.True(result.Profile.UseSudo);
+        Assert.Equal(AgentMode.Inline, result.Profile.AgentMode);
         Assert.Contains((SetupStep.InstallAgent, StepState.Skipped), Steps);
     }
 
@@ -259,8 +270,8 @@ public sealed class SetupRunnerTests
 
         var result = await Run(nas, NasType.TrueNas);
 
-        Assert.False(result.Settings.UseSudo); // the preset says sudo; this account doesn't need it
-        Assert.Equal(AgentMode.Inline, result.Settings.AgentMode);
+        Assert.False(result.Profile.UseSudo); // the preset says sudo; this account doesn't need it
+        Assert.Equal(AgentMode.Inline, result.Profile.AgentMode);
         // Asked with the agent itself, as this account, the way a refresh will run it.
         Assert.Contains(("sh -s -- check", BundledAgent.Script()), nas.Commands);
         Assert.DoesNotContain(nas.Commands, c => c.Command == "sudo -n true");
@@ -274,8 +285,8 @@ public sealed class SetupRunnerTests
         var result = await Run(nas, NasType.Qnap);
 
         // Nothing setup can do about it: the preset stands, and the real check says what is wrong.
-        Assert.False(result.Settings.UseSudo);
-        Assert.Equal(AgentMode.Inline, result.Settings.AgentMode);
+        Assert.False(result.Profile.UseSudo);
+        Assert.Equal(AgentMode.Inline, result.Profile.AgentMode);
         Assert.Single(_checked);
     }
 
@@ -286,9 +297,9 @@ public sealed class SetupRunnerTests
 
         var result = await Run(nas, NasType.TerraMaster);
 
-        Assert.Equal(AgentMode.Installed, result.Settings.AgentMode);
-        Assert.True(result.Settings.UseSudo);
-        Assert.Equal(SshContainerSource.DefaultAgentPath, result.Settings.AgentPath);
+        Assert.Equal(AgentMode.Installed, result.Profile.AgentMode);
+        Assert.True(result.Profile.UseSudo);
+        Assert.Equal(SshContainerSource.DefaultAgentPath, result.Profile.AgentPath);
         var install = Assert.Single(Sudo(nas)); // the key went in without sudo; only install.sh needs it
         Assert.Matches(@"cat > '/tmp/ballast-setup\.[a-z0-9]{8}/install\.sh' <<", install.Command);
         Assert.Contains("sudo -S -p '' sh install.sh; rc=", install.Command);
@@ -304,8 +315,8 @@ public sealed class SetupRunnerTests
 
         var result = await Run(nas, NasType.TerraMaster);
 
-        Assert.Equal(AgentMode.Inline, result.Settings.AgentMode);
-        Assert.True(result.Settings.UseSudo);
+        Assert.Equal(AgentMode.Inline, result.Profile.AgentMode);
+        Assert.True(result.Profile.UseSudo);
         Assert.Empty(Sudo(nas));
     }
 
@@ -355,7 +366,7 @@ public sealed class SetupRunnerTests
         Assert.Equal(2, nas.SignIns);
         Assert.Single(_asked); // the second sign-in finds the NAS trusted
         Assert.Contains(nas.Commands, c => c.Command.Contains("sudo -S -p '' sh install.sh"));
-        Assert.Equal(AgentMode.Installed, result.Settings.AgentMode);
+        Assert.Equal(AgentMode.Installed, result.Profile.AgentMode);
         Assert.True(nas.Disposed);
     }
 
@@ -565,7 +576,7 @@ public sealed class SetupRunnerTests
 
         // And a run never gets as far as the NAS with it.
         var nas = new FakeNasConnector();
-        var e = await Assert.ThrowsAsync<SetupException>(() => Runner(nas).RunAsync(request, new AppSettings(), default));
+        var e = await Assert.ThrowsAsync<SetupException>(() => Runner(nas).RunAsync(request, null, default));
         Assert.Equal(SetupErrorKind.BadInput, e.Kind);
         Assert.Equal(SetupRunner.Validate(request), e.Message);
         Assert.Empty(_asked);
@@ -605,7 +616,7 @@ public sealed class SetupRunnerTests
         SynchronizationContext.SetSynchronizationContext(window);
         try
         {
-            await runner.RunAsync(new SetupRequest(NasType.TrueNas, "nas", 22, "admin", Password), new AppSettings(), default);
+            await runner.RunAsync(new SetupRequest(NasType.TrueNas, "nas", 22, "admin", Password), null, default);
         }
         finally
         {

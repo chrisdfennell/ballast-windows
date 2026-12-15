@@ -27,6 +27,35 @@ public sealed class DemoContainerSource : IContainerSource
         ["j0", "homeassistant", "restarting", "null", "1", "ghcr.io/home-assistant/home-assistant:stable", "{}", """{"8123/tcp": {}}""", "host", """{"ballast.group": "home"}"""],
     ];
 
+    /// <summary>The second demo NAS's containers (<c>--demo --two</c>): a backup box, all healthy.</summary>
+    private static readonly string[][] BackupRows =
+    [
+        ["k1", "restic-server", "running", "\"healthy\"", "0", "restic/rest-server:latest", """{"8000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8000"}]}""", """{"8000/tcp": {}}""", "bridge", """{"com.docker.compose.project": "backup"}"""],
+        ["l2", "syncthing", "running", "null", "0", "syncthing/syncthing:latest", """{"8384/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8384"}]}""", """{"8384/tcp": {}}""", "bridge", """{"com.docker.compose.project": "backup"}"""],
+        ["m3", "uptime-kuma", "running", "\"healthy\"", "0", "louislam/uptime-kuma:1", """{"3001/tcp": [{"HostIp": "0.0.0.0", "HostPort": "3001"}]}""", """{"3001/tcp": {}}""", "bridge", "{}"],
+    ];
+
+    private readonly string[][] _rows;
+    private readonly string _disk;
+    private readonly string _host;
+
+    /// <summary>The first demo NAS: ten containers in every state.</summary>
+    public DemoContainerSource() : this(Rows, DiskText, "nas.local") { }
+
+    private DemoContainerSource(string[][] rows, string disk, string host) => (_rows, _disk, _host) = (rows, disk, host);
+
+    /// <summary>The second demo NAS, "backup-nas": three healthy containers and a disk with room.</summary>
+    public static DemoContainerSource Backup() => new(BackupRows, "#ballast 1\n\"disk\"\t\"/volume1\"\t3998614552576\t1599445821030\n#end 1\n", "backup-nas");
+
+    /// <summary>Answers every call as a NAS that is switched off would, for the smoke test.</summary>
+    public bool Unreachable { get; set; }
+
+    private async Task Answer(int milliseconds = 150)
+    {
+        await Task.Delay(milliseconds).ConfigureAwait(false);
+        if (Unreachable) throw new BallastException(BallastErrorKind.HostUnreachable, $"ssh: connect to host {_host} port 22: Connection timed out", 255);
+    }
+
     /// <summary>Repositories whose tag has moved on, with the version the demo registry names.</summary>
     public static readonly Dictionary<string, string?> RemoteTags = new()
     {
@@ -37,10 +66,12 @@ public sealed class DemoContainerSource : IContainerSource
 
     public static string LocalDigest(string repository) => $"sha256:{repository}-local";
 
-    public static string ListText()
+    public static string ListText() => ListText(Rows);
+
+    private static string ListText(string[][] rows)
     {
         var lines = new List<string> { "#ballast 1" };
-        foreach (var r in Rows)
+        foreach (var r in rows)
         {
             var (state, exit) = Overrides.TryGetValue(r[1], out var o) ? o : (r[2], int.Parse(r[4]));
             var id = string.Concat(Enumerable.Repeat(r[0], 32));
@@ -49,24 +80,27 @@ public sealed class DemoContainerSource : IContainerSource
                 r[1] == "homeassistant" ? "4" : "0", $"\"{r[5]}\"", r[6], r[7], $"\"{r[8]}\"", r[9],
                 "\"2026-12-01T08:14:22.123456789Z\"", state == "exited" ? "\"2026-12-12T22:01:00Z\"" : "\"0001-01-01T00:00:00Z\""));
         }
-        lines.Add("#warn skipped 1 of 11 containers: Error: No such object: 3f8a1c");
-        lines.Add($"#end {Rows.Length}");
+        if (rows == Rows) lines.Add("#warn skipped 1 of 11 containers: Error: No such object: 3f8a1c");
+        lines.Add($"#end {rows.Length}");
         return string.Join('\n', lines) + "\n";
     }
 
     public async Task<AgentListOutput> FetchAsync()
     {
-        await Task.Delay(150).ConfigureAwait(false);
-        return AgentOutputParser.ParseList(ListText());
+        await Answer();
+        return AgentOutputParser.ParseList(ListText(_rows));
     }
 
-    public Task<AgentCheck> CheckAsync() =>
-        Task.FromResult(new AgentCheck(1, "/usr/local/bin/docker", "24.0.2", "(demo)", 0));
+    public async Task<AgentCheck> CheckAsync()
+    {
+        await Answer(0);
+        return new AgentCheck(1, "/usr/local/bin/docker", "24.0.2", "(demo)", 0);
+    }
 
     public async Task<IReadOnlyList<LogLine>> LogsAsync(string container)
     {
-        await Task.Delay(150).ConfigureAwait(false);
-        var row = Rows.FirstOrDefault(r => r[1] == container || string.Concat(Enumerable.Repeat(r[0], 32)) == container)
+        await Answer();
+        var row = _rows.FirstOrDefault(r => r[1] == container || string.Concat(Enumerable.Repeat(r[0], 32)) == container)
             ?? throw BallastException.Classify(6, "ballast: no-such-container", false);
         return AgentOutputParser.ParseLogs(LogsText(row[1], DateTimeOffset.UtcNow));
     }
@@ -138,11 +172,44 @@ public sealed class DemoContainerSource : IContainerSource
         return string.Join('\n', lines) + "\n";
     }
 
+    /// <summary>A stats record for each running container, in the agent's wire format, the same figures each time.</summary>
+    public static string StatsText() => StatsText(Rows);
+
+    private static string StatsText(string[][] rows)
+    {
+        var lines = new List<string> { "#ballast 1" };
+        foreach (var c in AgentOutputParser.ParseList(ListText(rows)).Containers.Where(c => c.State == DockerState.Running))
+        {
+            var random = new Random(c.Name.Length * 31 + c.Name[0]);
+            var cpu = c.Name == "plex" ? 12.4 : random.Next(0, 400) / 100.0;
+            var memory = c.Name == "plex" ? "1.21GiB" : $"{random.Next(40, 900)}MiB";
+            lines.Add(string.Join('\t', "\"stat\"", $"\"{c.Id}\"",
+                $"\"{cpu.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)}%\"", $"\"{memory} / 15.5GiB\""));
+        }
+        lines.Add($"#end {lines.Count - 1}");
+        return string.Join('\n', lines) + "\n";
+    }
+
+    // 93% full with 120 GB free, so the demo shows the banner.
+    public const string DiskText = "#ballast 1\n\"disk\"\t\"/share/CACHEDEV1_DATA\"\t1840700269714\t1711851250834\n#end 1\n";
+
+    public async Task<Dictionary<string, ContainerStats>> StatsAsync()
+    {
+        await Answer();
+        return AgentOutputParser.ParseStats(StatsText(_rows));
+    }
+
+    public async Task<IReadOnlyList<DiskUsage>> DiskAsync()
+    {
+        await Answer();
+        return AgentOutputParser.ParseDisk(_disk);
+    }
+
     public async Task<Dictionary<string, ContainerImage>> ImagesAsync()
     {
-        await Task.Delay(150).ConfigureAwait(false);
+        await Answer();
         var result = new Dictionary<string, ContainerImage>();
-        foreach (var c in AgentOutputParser.ParseList(ListText()).Containers)
+        foreach (var c in AgentOutputParser.ParseList(ListText(_rows)).Containers)
         {
             var digests = c.Name == "watchtower" || ImageReference.Parse(c.Image) is not { } r ? [] : new List<string> { LocalDigest(r.Repository) };
             result[c.Id] = new ContainerImage($"sha256:image-{c.Name}", digests);
@@ -152,8 +219,8 @@ public sealed class DemoContainerSource : IContainerSource
 
     public async Task PerformAsync(ContainerAction action, string container)
     {
-        await Task.Delay(500).ConfigureAwait(false);
-        var row = Rows.FirstOrDefault(r => string.Concat(Enumerable.Repeat(r[0], 32)) == container);
+        await Answer(500);
+        var row = _rows.FirstOrDefault(r => string.Concat(Enumerable.Repeat(r[0], 32)) == container);
         if (row is null) return;
         lock (Overrides) Overrides[row[1]] = action == ContainerAction.Stop ? ("exited", 0) : ("running", 0);
     }
@@ -185,5 +252,11 @@ public static class DemoHistory
         new() { ContainerName = "plex", Kind = DowntimeKind.Started, At = now.AddDays(-2).AddMinutes(-52) },
         new() { ContainerName = "transmission", Kind = DowntimeKind.Exited, At = now.AddDays(-1).AddHours(-2), ExitCode = 137, Image = "linuxserver/transmission:latest" },
         new() { ContainerName = "homeassistant", Kind = DowntimeKind.CrashRestarted, At = now.AddMinutes(-40), ExitCode = 1, Occurrences = 4, Image = "ghcr.io/home-assistant/home-assistant:stable" },
+    ];
+
+    /// <summary>The second demo NAS's history.</summary>
+    public static List<DowntimeEvent> Backup(DateTimeOffset now) =>
+    [
+        new() { ContainerName = "syncthing", Kind = DowntimeKind.Updated, At = now.AddDays(-3).AddHours(-5), Image = "syncthing/syncthing:latest", FromVersion = "1.28.0", ToVersion = "1.28.1" },
     ];
 }

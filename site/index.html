@@ -100,6 +100,12 @@
           <dd>Ballast checks whether a container's image has a newer release, but never pulls or updates anything itself. The <code>docker compose pull &amp;&amp; up -d</code> line is a right-click away.</dd></div>
         <div><dt>See what happened at 3 a.m.</dt>
           <dd>History keeps every crash, restart, stop and update per container, so a quiet night stays explainable.</dd></div>
+        <div><dt>CPU, memory and full disks.</dt>
+          <dd>Each running container shows its CPU and memory use in the list, and Ballast warns you when a disk on the NAS is nearly full.</dd></div>
+        <div><dt>More than one NAS.</dt>
+          <dd>Watch several in the same list, a section each, with one tray dot for all of them. One that can't be reached says so in its own section.</dd></div>
+        <div><dt>Home Assistant, if you want it.</dt>
+          <dd>Off by default. Turn it on and Ballast sends your containers' state to a Home Assistant webhook, for a sensor and your own automations.</dd></div>
         <div><dt>Works with the NAS you have.</dt>
           <dd><ul class="brands"><li>Synology</li><li>QNAP</li><li>Unraid</li><li>TrueNAS SCALE</li><li>OpenMediaVault</li><li>Asustor</li><li>TerraMaster</li><li>any Linux server</li></ul></dd></div>
         <div><dt>Keyboard all the way.</dt>
@@ -117,7 +123,7 @@
       <h2 id="privacy-title">Your PC, your NAS, and nothing in between.</h2>
       <ul class="promises">
         <li><b>No account.</b> There's nothing to sign up for.</li>
-        <li><b>No tracking.</b> Ballast sends nothing about you or your containers anywhere.</li>
+        <li><b>No tracking.</b> Ballast sends nothing about you or your containers anywhere, unless you turn on the Home Assistant webhook, which goes only to the address you give it.</li>
         <li><b>No saved password.</b> Setup uses it once. After that Ballast signs in with its own key, kept in your user folder.</li>
         <li><b>Two outside calls, and you can turn both off.</b> The image-update check asks Docker Hub or GHCR for the newest version of each image, and once a day Ballast asks GitHub whether a newer Ballast is out.</li>
       </ul>

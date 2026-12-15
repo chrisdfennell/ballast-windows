@@ -1,0 +1,28 @@
+{
+  "SshDestination": "ssh://chris@diskstation.local:2222",
+  "LanHost": "",
+  "RemoteHost": "diskstation.tail1234.ts.net",
+  "AgentPath": "/opt/ballast/ballast-agent",
+  "AgentMode": "Inline",
+  "UseSudo": false,
+  "NasType": "Qnap",
+  "SshExecutable": "C:\\Tools\\ssh.exe",
+  "ReachabilityPort": 2222,
+  "AutoRefreshEnabled": false,
+  "RefreshIntervalSeconds": 60,
+  "Hotkey": "Ctrl+Alt+N",
+  "ProbeEnabled": true,
+  "HideProjectNames": false,
+  "SortOrder": "Name",
+  "HiddenContainers": [
+    "plex",
+    "watchtower"
+  ],
+  "NotifyOnUnexpectedExit": true,
+  "MutedContainers": [
+    "immich-server"
+  ],
+  "ImageUpdateChecksEnabled": false,
+  "HasCompletedOnboarding": true,
+  "StartWithWindows": true
+}

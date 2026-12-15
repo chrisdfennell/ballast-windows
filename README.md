@@ -31,10 +31,13 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 - **One click** to open a container's web UI, or to start, stop and restart it. Right-click a project's header to restart, stop or start all of its containers shown in the list.
 - **Logs** for any container, running or stopped: the last 500 lines, with a filter and Follow.
 - **A shell in any running container**, in Windows Terminal, over your own SSH key.
+- **CPU and memory** of each running container in the list, and a **warning when a disk on the NAS is nearly full**.
 - **Image updates** flagged per container, with the `docker compose pull && up -d` line ready to copy.
 - **History** of crashes, restarts, stops and updates, and a tray dot that turns amber or red when something isn't healthy.
 - **A Windows notification when a container crashes**, with **Restart** and **Logs** buttons on it.
 - **Works with most NAS brands**: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster and plain Linux.
+- **More than one NAS** in the same list, a section each, with one tray dot for all of them.
+- **Home Assistant**, if you want it: Ballast can send your containers' state to a webhook, for a sensor and your own automations. Off by default.
 - **A setup wizard** that does the SSH key, the agent and the checks for you. Your NAS password is used once and never saved.
 - **Tells you when a new Ballast is out**: it asks GitHub once a day and puts a download link in the popup and the tray menu.
 
@@ -91,7 +94,7 @@ Windows SmartScreen may warn the first time, since the files aren't code-signed:
 
     Ballast.exe --demo
 
-Demo mode shows ten sample containers with every status (healthy, unhealthy, restarting, stopped, image updates) and keeps its settings separate from the real ones.
+Demo mode shows ten sample containers with every status (healthy, unhealthy, restarting, stopped, image updates) and keeps its settings separate from the real ones. `Ballast.exe --demo --two` adds a second demo NAS, `backup-nas`, to show the list with more than one NAS.
 
 ## Set up
 
@@ -140,18 +143,114 @@ What the wizard does differently for each NAS, and what it can't do for you:
 
 ## Using it
 
-- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit, plus *Download Ballast x.y.z…* when a new version is out.
+- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again, for the first NAS if you have several) and Quit, plus *Download Ballast x.y.z…* when a new version is out.
 - Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, logs, a shell, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
 - Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+L logs for the selected row (from the filter box, the first match), Ctrl+Y history, Ctrl+, settings, Esc close.
 - **Logs** (row menu or Ctrl+L) opens a window with the container's last 500 lines, newest at the bottom, in your local time. Type in the filter (Ctrl+F) to show only matching lines, tick **Follow** to read it again every 3 seconds while the window is open, and **Copy** copies the lines shown. With an agent installed on the NAS (Installed mode) from before Ballast 1.2, the window asks you to run *Set up…* again to update it.
 - **Open a shell** (row menu, running containers) opens a new Windows Terminal tab (or, if Windows Terminal isn't installed, an ssh window that stays open after an error so you can read it) with `docker exec -it` into the container, bash if it has it, otherwise sh. It is your own SSH session with your own key, not the agent: when Ballast uses sudo, sudo may ask for your password there.
 - **Right-click a project's header** (shown when containers are grouped by Compose project) for *Restart all* and *Stop all…* on the Running tab, or *Start all* on the Stopped tab. They act on that project's containers shown under the header, so a filter you typed narrows them too, and hidden containers are never touched. The containers go one after another, each row showing its progress, and anything that failed is listed in one message at the end.
 - The tray icon gets an amber or red dot when something that should be running isn't healthy.
+- While the list is open, each running container shows its CPU and memory use on the right of its second line (`3% · 412 MB`), read with each refresh. Nothing shows there when the agent can't say, for example an agent installed on the NAS (Installed mode) from before Ballast 1.3: run *Set up…* again to update it.
+- About every 15 minutes, with a refresh, Ballast checks how full the NAS's disks are: the ones Docker keeps its data on and the ones holding folders mounted into containers. A disk at or over the warning level (90% unless you change it under *Settings > General*) gets a line at the top of the list (`/share/CACHEDEV1_DATA is 93% full, 120 GB free`) and one Windows notification. It notifies again only after that disk has dropped 5 points below the level and filled up again.
 - When a container stops unexpectedly, a Windows notification says which one and why. **Restart** and **Logs** on the notification act on that container; clicking the notification itself opens the list. Several at once share one notification with *Open Ballast*, and the one for a new version of Ballast has **Download**. Turn them off under *Settings > General*, or for one container with *Don't notify me about this one* in its row menu.
 
 ### Container labels
 
 Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `ballast.path`, `ballast.name`, `ballast.group`, `ballast.hide=true`, `ballast.notify=false`, `ballast.updates=false`, `ballast.probe=false`.
+
+## More than one NAS
+
+Ballast can watch several NASes at once. *Settings > Connection > Add a NAS…* runs the setup wizard for a new one; the NASes you have stay as they are.
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-two-nas-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-two-nas.png" alt="The Ballast popup with two NASes: each NAS's name above its own Compose projects" width="380"></picture>
+</p>
+
+- The list has a section per NAS, headed by its name, with its Compose projects under it. The filter, the Running and Stopped tabs and the counts at the top cover all of them. With one NAS the list looks as it always has.
+- A NAS that can't be reached says why in its own section, in place of its containers. The others carry on as before: their rows, their notifications and the tray dot. The dot shows the worst state of the NASes that answer, so one that can't be reached doesn't change it; that NAS shows in its section and in the tray icon's tooltip, which has a line per NAS. Only when no NAS answers does the dot turn gray, as it does for a single NAS.
+- Everything on a row works on that row's NAS: logs, a shell, start, stop and restart, the project menu, hide and mute. Notifications name the NAS, and their **Restart** and **Logs** buttons act on the container on that NAS. The disk warning says which NAS's disk is nearly full.
+- History has a NAS column.
+- *Settings > Connection* lists the NASes. Pick one to give it a *Name*, run setup for it again, or change its *Advanced* fields. *Remove…* takes it off the list after asking: nothing on the NAS changes, and its history file stays in `%APPDATA%\Ballast`.
+
+## Home Assistant
+
+Ballast can tell [Home Assistant](https://www.home-assistant.io/) how your containers are doing, so you can show it on a dashboard or act on it in an automation. It's **off by default**. When you turn it on, Ballast sends the names of your NASes, containers and Compose projects, their state and health, and the disks' mount paths and how full they are, to the webhook URL you give it, and nowhere else.
+
+1. In Home Assistant, add the sensor below to `configuration.yaml` and restart Home Assistant. If the file already has a `template:` key, add the entry under that one instead of a second `template:`. Replace `ballast-<random>` with a long id of your own; the id is the only thing that protects the webhook, so make it hard to guess.
+2. In Ballast, open *Settings > Home Assistant*, tick *Send my containers' state to Home Assistant*, and enter `http://<your Home Assistant>:8123/api/webhook/ballast-<random>`. Press **Send a test**: the line under it says when it was last sent, or why it failed.
+
+From then on Ballast sends after each refresh that changes something, and every 5 minutes even when nothing has, so Home Assistant can tell when Ballast stops. Demo mode never sends.
+
+```yaml
+template:
+  - triggers:
+      - trigger: webhook
+        webhook_id: ballast-<random>
+        allowed_methods:
+          - POST
+        local_only: true
+    sensor:
+      - name: Ballast attention
+        unique_id: ballast_attention
+        icon: mdi:docker
+        state: "{{ trigger.json.nases | sum(attribute='attention') }}"
+        attributes:
+          running: "{{ trigger.json.nases | sum(attribute='running') }}"
+          stopped: "{{ trigger.json.nases | sum(attribute='stopped') }}"
+          unreachable: "{{ trigger.json.nases | rejectattr('reachable') | map(attribute='name') | list }}"
+          containers: >-
+            {% set ns = namespace(names=[]) -%}
+            {% for nas in trigger.json.nases -%}
+              {% for c in nas.containers if c.status == 'attention' -%}
+                {% set ns.names = ns.names + [c.name ~ ' on ' ~ nas.name] -%}
+              {% endfor -%}
+            {% endfor -%}
+            {{ ns.names }}
+          sent_at: "{{ trigger.json.sent_at }}"
+```
+
+`local_only: true` lets only devices on your own network call the webhook. Leave it that way unless Ballast reaches Home Assistant from outside (through Nabu Casa, for example).
+
+That gives you `sensor.ballast_attention`: how many containers need attention across all your NASes. This automation (*Settings > Automations & scenes > Create automation > Edit in YAML*) tells your phone when that goes above zero, and when Ballast has gone quiet for 15 minutes. Use your own notify action in place of `notify.notify`, for example `notify.mobile_app_<your phone>`.
+
+```yaml
+alias: Ballast needs attention
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.ballast_attention
+    above: 0
+    id: attention
+  - trigger: template
+    value_template: >-
+      {% set sent = state_attr('sensor.ballast_attention', 'sent_at') %}
+      {{ sent is not none and now() - as_datetime(sent) > timedelta(minutes=15) }}
+    id: quiet
+actions:
+  - action: notify.notify
+    data:
+      title: Ballast
+      message: >-
+        {% if trigger.id == 'quiet' -%}
+          Ballast hasn't checked in for 15 minutes.
+        {%- else -%}
+          {% set n = states('sensor.ballast_attention') | int(0) -%}
+          {{ n }} {{ 'needs' if n == 1 else 'need' }} attention:
+          {{ state_attr('sensor.ballast_attention', 'containers') | join(', ') }}
+        {%- endif %}
+mode: single
+```
+
+What Ballast sends, as JSON with a POST:
+
+```json
+{"source": "ballast", "version": "1.3.0", "sent_at": "2026-12-15T22:31:00-05:00",
+ "nases": [{"name": "nas", "reachable": true, "error": null, "running": 9, "attention": 2, "stopped": 1,
+            "disks": [{"mount": "/share/CACHEDEV1_DATA", "percent": 93}],
+            "containers": [{"name": "plex", "project": "media", "state": "running", "health": "healthy",
+                            "status": "ok", "update_available": false}]}]}
+```
+
+`status` is `ok`, `attention` or `stopped`, by the same rules as the tray dot and the counts in the list; hidden containers aren't sent. A NAS that can't be reached comes with `"reachable": false`, its `error`, and no containers or disks.
 
 ## What's different from the Mac version
 
@@ -163,17 +262,19 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 
 ## Privacy
 
-Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is two checks, each with its own switch under Settings > General:
+Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`: `settings.json`, with each NAS's connection in its list, and a `history-<id>.json` per NAS. Settings from 1.2 or earlier move into this layout the first time 1.3 starts, with your hidden and muted containers and the history. 1.3 keeps a copy of the old settings as `settings-1.2.json`, and copies `history.json` rather than moving it. Ballast 1.2 can't read 1.3's settings, so to go back to 1.2, rename that file to `settings.json`. The only traffic beyond your network is two checks, each with its own switch under Settings > General (plus Home Assistant, if you turn it on and point it outside your network; see below):
 
 - the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest;
 - the new-version check, which asks GitHub (`api.github.com`) once a day for the latest Ballast for Windows release. It sends nothing but the request itself, with Ballast's version in the User-Agent.
+
+[Home Assistant](#home-assistant) is off by default. When you turn it on under *Settings > Home Assistant*, Ballast sends the names of your NASes, containers and Compose projects, their state and health, and the disks' mount paths and how full they are to the webhook URL you give it, and only there. That is usually a Home Assistant on your own network; if you give an outside address, such as a Nabu Casa one, it goes to that address. The webhook URL is kept in `settings.json`; its id works like a password for that webhook, since anyone who has it can send to it, so keep the file to yourself.
 
 ## Building
 
 Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
 
 1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
-2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, checks its CPU, memory and disk figures, every Settings tab (on the Home Assistant tab, the URL check and the demo's polite refusal to send), History, a logs window and the setup wizard, checks the Home Assistant data against the list's counts and posts it once to a listener on 127.0.0.1, shows each kind of notification, then quits; then it starts again with two demo NASes, checks each has its section, and switches the second one off to check that the first one's rows, the tray dot, its notifications and what Home Assistant would get stay as they were), builds the installer with Inno Setup, then installs and uninstalls it silently.
 3. The exe, the installer and the checksums are kept with each run under *Actions*.
 
 Screenshots are only taken when you start a build by hand (*Actions* > *Build* > *Run workflow*) or push a release tag. That run also saves each window in light and dark mode and puts the pictures on the `screenshots` branch, which the README shows.

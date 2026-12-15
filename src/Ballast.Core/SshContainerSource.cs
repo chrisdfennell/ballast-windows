@@ -81,6 +81,21 @@ public sealed class SshContainerSource : IContainerSource
         catch (AgentParseException e) { throw BallastException.FromParse(e); }
     }
 
+    public async Task<Dictionary<string, ContainerStats>> StatsAsync()
+    {
+        // docker stats samples for a second or two before it answers.
+        var output = await RunAgentAsync("stats", timeout: TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+        try { return AgentOutputParser.ParseStats(output); }
+        catch (AgentParseException e) { throw BallastException.FromParse(e); }
+    }
+
+    public async Task<IReadOnlyList<DiskUsage>> DiskAsync()
+    {
+        var output = await RunAgentAsync("disk").ConfigureAwait(false);
+        try { return AgentOutputParser.ParseDisk(output); }
+        catch (AgentParseException e) { throw BallastException.FromParse(e); }
+    }
+
     public async Task<Dictionary<string, ContainerImage>> ImagesAsync()
     {
         var output = await RunAgentAsync("images").ConfigureAwait(false);
