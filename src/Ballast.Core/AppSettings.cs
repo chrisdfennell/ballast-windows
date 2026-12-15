@@ -59,6 +59,10 @@ public sealed class AppSettings
         {
             if (LanHost.Trim().Length > 0) return LanHost.Trim();
             var destination = SshDestination.Trim();
+            // Setup saves ssh://user@host:port when SSH isn't on port 22. Links need the host alone.
+            if (destination.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate(destination, UriKind.Absolute, out var uri) && uri.Host.Length > 0)
+                return uri.Host;
             var at = destination.LastIndexOf('@');
             return at >= 0 ? destination[(at + 1)..] : destination;
         }

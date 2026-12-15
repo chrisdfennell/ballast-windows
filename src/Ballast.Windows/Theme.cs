@@ -39,6 +39,9 @@ internal sealed class Theme
 
     private static bool AppsUseDarkMode()
     {
+        // BALLAST_THEME=light or dark overrules Windows, so both looks can be checked and screenshot on one PC.
+        if (Environment.GetEnvironmentVariable("BALLAST_THEME") is { Length: > 0 } wanted)
+            return wanted.Equals("dark", StringComparison.OrdinalIgnoreCase);
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");

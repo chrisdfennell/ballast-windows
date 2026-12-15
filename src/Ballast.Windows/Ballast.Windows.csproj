@@ -27,6 +27,7 @@
     <Using Include="System.Drawing" />
     <Using Include="System.Windows.Forms" />
     <Using Include="Ballast.Core" />
+    <Using Include="Ballast.Core.Setup" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Ballast.Core\Ballast.Core.csproj" />

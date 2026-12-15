@@ -44,7 +44,8 @@ internal static class Program
 /// <summary>
 /// Used by the build: starts the app on sample data, opens each window, then quits.
 /// With --screenshots DIR it also saves a PNG of each window there.
-/// The exit code is 0 when nothing threw, 1 otherwise. It touches no NAS and no registry.
+/// The exit code is 0 when nothing threw, 1 otherwise. It touches no NAS and no registry:
+/// setup runs on the demo's pretend NAS, and the one real connection is to a closed port on this PC.
 /// </summary>
 internal static class SmokeTest
 {
@@ -71,6 +72,7 @@ internal static class SmokeTest
 
             steps.Enqueue(("popup", () => app.ShowPopup()));
             Shot("popup", () => { var p = Open<PopupForm>(); if (p is { Visible: false }) app.ShowPopup(); return Open<PopupForm>(); });
+
             steps.Enqueue(("settings", () => app.ShowSettings()));
             for (var i = 0; i < 6; i++)
             {
@@ -81,6 +83,85 @@ internal static class SmokeTest
             steps.Enqueue(("close settings", () => Open<SettingsForm>()?.Close()));
             steps.Enqueue(("history", () => app.ShowHistory()));
             Shot("history", () => Open<HistoryForm>());
+
+            // The setup wizard. Its first pages open directly. The rest only have something to show during
+            // a run, so the demo NAS gets three, with the wizard's own main button pressed as a user would:
+            // one with the password it refuses (back to Sign in), one with no Docker (the failure page), one
+            // that goes through. A QNAP and typed answers, so the run (and the README's pictures) are the
+            // same whatever an earlier demo left in its settings.
+            SetupWizardForm Wizard() => Open<SetupWizardForm>() ?? throw new InvalidOperationException("No setup window");
+            void Ready() => Wait(() => Wizard().MainButton.CanSelect, "the setup window's main button");
+            void Press(int page)
+            {
+                Ready();
+                Wizard().MainButton.PerformClick();
+                Wait(() => Wizard().PageIndex == page, $"setup page {page + 1}");
+            }
+            void Type(string box, string text) => All(Wizard()).OfType<TextBox>().First(b => b.AccessibleName == box).Text = text;
+
+            steps.Enqueue(("setup", () => app.ShowSetup()));
+            for (var i = 0; i < 4; i++)
+            {
+                var page = i;
+                steps.Enqueue(($"setup page {page + 1}", () =>
+                {
+                    Wizard().GoTo(page);
+                    if (page == 1) All(Wizard()).OfType<RadioButton>().First(r => Equals(r.Tag, NasType.Qnap)).Checked = true;
+                    if (page == 3)
+                    {
+                        Type("NAS address", "192.168.1.50");
+                        Type("User", "admin");
+                        Type("Password", "wrong");
+                    }
+                }));
+                Shot($"setup-{page + 1}", () => Open<SetupWizardForm>());
+            }
+            steps.Enqueue(("setup: sign in, wrong password", () => Press(4)));
+            Shot("setup-5", () => Open<SetupWizardForm>());
+            steps.Enqueue(("setup: trust the NAS, refused", () =>
+            {
+                Press(3);
+                if (All(Wizard()).OfType<TextBox>().First(b => b.AccessibleName == "Password").TextLength != 0)
+                    throw new InvalidOperationException("The refused password is still in its box");
+            }));
+            Shot("setup-4-refused", () => Open<SetupWizardForm>());
+            steps.Enqueue(("setup: no Docker", () =>
+            {
+                Type("Password", "no-docker");
+                Press(5);
+                Ready();
+            }));
+            Shot("setup-6-failed", () => Open<SetupWizardForm>());
+            steps.Enqueue(("setup: back, right password", () =>
+            {
+                Wizard().GoTo(3);
+                Type("Password", "right");
+                Press(5);
+                Ready(); // the picture is of the finished list, the same every time
+            }));
+            Shot("setup-6", () => Open<SetupWizardForm>());
+            steps.Enqueue(("setup: done", () => Press(6)));
+            Shot("setup-7", () => Open<SetupWizardForm>());
+            steps.Enqueue(("close setup", () => Open<SetupWizardForm>()?.Close()));
+            steps.Enqueue(("ssh library", () =>
+            {
+                // The real connector, at a port of this PC nothing listens on. SSH.NET has to load from the
+                // single file to find that out, which is the proof it will be there when a real setup runs.
+                try
+                {
+                    Task.Run(() => new SshNetConnector().ConnectAsync("127.0.0.1", 1, "smoke", "", [], _ => Task.FromResult(false), default))
+                        .GetAwaiter().GetResult();
+                }
+                catch (SetupException e) when (e.Kind is SetupErrorKind.SshOff or SetupErrorKind.Unreachable)
+                {
+                    return;
+                }
+                catch (SetupException e)
+                {
+                    throw new InvalidOperationException($"{e.Message} {e.Details}", e);
+                }
+                throw new InvalidOperationException("Something answered as an SSH server on port 1 of this PC.");
+            }));
             steps.Enqueue(("popup again", () => app.ShowPopup()));
             steps.Enqueue(("quit", () => app.Quit()));
 
@@ -89,6 +170,7 @@ internal static class SmokeTest
             {
                 if (steps.Count == 0) { timer.Stop(); return; }
                 var (name, step) = steps.Dequeue();
+                timer.Stop(); // a step may wait with messages still handled, and the next one mustn't start meanwhile
                 try { step(); }
                 catch (Exception e)
                 {
@@ -96,7 +178,7 @@ internal static class SmokeTest
                     if (!name.StartsWith("screenshot settings-")) failures++;
                     Log.Write($"Smoke test: {name}", e);
                 }
-                if (steps.Count == 0) timer.Stop();
+                if (steps.Count > 0) timer.Start();
             };
             timer.Start();
             Application.Run(app);
@@ -110,6 +192,18 @@ internal static class SmokeTest
     }
 
     private static T? Open<T>() where T : Form => Application.OpenForms.OfType<T>().FirstOrDefault(f => !f.IsDisposed);
+
+    /// <summary>Lets the app go on working until something is so, for at most 20 seconds.</summary>
+    private static void Wait(Func<bool> done, string what)
+    {
+        var until = Environment.TickCount64 + 20_000;
+        while (!done())
+        {
+            if (Environment.TickCount64 > until) throw new TimeoutException($"Waited too long for {what}");
+            Application.DoEvents();
+            Thread.Sleep(15);
+        }
+    }
 
     private static IEnumerable<Control> All(Control root)
     {
