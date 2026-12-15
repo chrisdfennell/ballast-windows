@@ -15,7 +15,7 @@
     <AssemblyName>Ballast</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>ballast.ico</ApplicationIcon>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <Product>Ballast for Windows</Product>
     <Description>Docker containers on your NAS, from the Windows system tray.</Description>
     <Copyright>Ballast by Bryan Manio; Windows port. GPL-3.0.</Copyright>
