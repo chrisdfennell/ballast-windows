@@ -51,6 +51,9 @@ public sealed class AppSettings
     public DateTimeOffset? LastAppUpdateCheck { get; set; }
     /// <summary>The newest Ballast version already notified about, so each gets one notification.</summary>
     public string NotifiedAppVersion { get; set; } = "";
+    /// <summary>The latest release GitHub named at the last check, so a restart still shows it without asking again.</summary>
+    public string KnownAppReleaseTag { get; set; } = "";
+    public string KnownAppReleaseUrl { get; set; } = "";
     public bool HasCompletedOnboarding { get; set; }
     public bool StartWithWindows { get; set; }
 

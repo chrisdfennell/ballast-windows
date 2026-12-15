@@ -21,7 +21,6 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     private readonly HttpClient? _github;
     private readonly ToolStripMenuItem _downloadItem = new() { Visible = false };
     private readonly DateTimeOffset _startedAt = DateTimeOffset.Now;
-    private bool _checkedAppThisRun;
     private bool _checkingApp;
     /// <summary>A Ballast release newer than this one, once GitHub has said so.</summary>
     public AppRelease? NewerRelease { get; private set; }
@@ -70,6 +69,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
         _tray.BalloonTipClicked += (_, _) => ShowPopup();
         _tray.ContextMenuStrip = BuildTrayMenu();
+        ApplyKnownRelease();
         UpdateTrayIcon();
 
         _poll.Tick += async (_, _) => await PollAsync();
@@ -130,35 +130,55 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         await Store.RefreshAsync();
     }
 
-    /// <summary>Once a minute after start, then whenever the last check is a day old. Never in demo mode.</summary>
+    private static Version RunningVersion => typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0);
+
+    /// <summary>A minute after start at the earliest, then once a day. Never in demo mode.</summary>
     private async Task CheckForAppUpdateAsync()
     {
         if (_github is null || !Settings.CheckForAppUpdates || _checkingApp) return;
         var now = DateTimeOffset.Now;
         if (now - _startedAt < TimeSpan.FromSeconds(60)) return;
-        if (_checkedAppThisRun && Settings.LastAppUpdateCheck is { } last && now - last < TimeSpan.FromHours(24)) return;
+        if (Settings.LastAppUpdateCheck is { } last && now - last < TimeSpan.FromHours(24)) return;
 
         _checkingApp = true;
-        _checkedAppThisRun = true;
-        var latest = await AppUpdateCheck.FetchLatestAsync(_github, CancellationToken.None);
-        _checkingApp = false;
-        if (_quitting) return;
-        // A failed check waits for the next day too, rather than asking again every second.
-        Settings.LastAppUpdateCheck = now;
-        if (latest is not null && AppUpdateCheck.IsNewer(typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0), latest))
+        try
         {
-            NewerRelease = latest;
-            var version = latest.Version.ToString(3);
-            _downloadItem.Text = $"Download Ballast {version}…";
-            _downloadItem.Visible = true;
-            if (Settings.NotifiedAppVersion != version)
+            var latest = await AppUpdateCheck.FetchLatestAsync(_github, CancellationToken.None);
+            if (_quitting) return;
+            // A failed check waits for the next day too, rather than asking again every second.
+            Settings.LastAppUpdateCheck = now;
+            if (latest is not null)
             {
+                Settings.KnownAppReleaseTag = latest.Tag;
+                Settings.KnownAppReleaseUrl = latest.PageUrl.AbsoluteUri;
+            }
+            ApplyKnownRelease();
+            if (NewerRelease is { } release && Settings.NotifiedAppVersion != release.Version.ToString(3))
+            {
+                var version = release.Version.ToString(3);
                 Settings.NotifiedAppVersion = version;
                 _tray.ShowBalloonTip(8000, $"Ballast {version} is out", "Open Ballast for the download link.", ToolTipIcon.Info);
             }
-            _popup?.Render();
+            Settings.Save();
         }
-        Settings.Save();
+        catch (Exception e)
+        {
+            Log.Write("Check for a new Ballast", e);
+        }
+        finally
+        {
+            _checkingApp = false;
+        }
+    }
+
+    /// <summary>Shows the saved latest release in the tray menu and popup, if it's newer than this Ballast and the check is on.</summary>
+    private void ApplyKnownRelease()
+    {
+        var known = Demo || !Settings.CheckForAppUpdates ? null : AppUpdateCheck.Create(Settings.KnownAppReleaseTag, Settings.KnownAppReleaseUrl);
+        NewerRelease = known is not null && AppUpdateCheck.IsNewer(RunningVersion, known) ? known : null;
+        _downloadItem.Visible = NewerRelease is not null;
+        if (NewerRelease is not null) _downloadItem.Text = $"Download Ballast {NewerRelease.Version.ToString(3)}…";
+        _popup?.Render();
     }
 
     public void OpenNewerRelease()
@@ -354,6 +374,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     {
         ApplyHotkey();
         ApplyStartWithWindows();
+        ApplyKnownRelease();
         _nextPoll = DateTimeOffset.MinValue;
         _iconKey = (null, -1, false, 0);
         _ = Store.RefreshNowAsync();

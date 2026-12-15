@@ -23,18 +23,23 @@ public static class AppUpdateCheck
             if (root.ValueKind != JsonValueKind.Object) return null;
             if (IsTrue(root, "draft") || IsTrue(root, "prerelease")) return null;
             if (Text(root, "tag_name") is not { } tag || Text(root, "html_url") is not { } url) return null;
-
-            var number = tag.Length > 1 && tag[0] is 'v' or 'V' ? tag[1..] : tag;
-            if (!Version.TryParse(number, out var version)) return null;
-            // The link is opened in the browser: only ever a page on github.com.
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var page)
-                || !page.AbsoluteUri.StartsWith("https://github.com/", StringComparison.Ordinal)) return null;
-            return new AppRelease(ThreePart(version), tag, page);
+            return Create(tag, url);
         }
         catch (JsonException)
         {
             return null;
         }
+    }
+
+    /// <summary>A release from its tag and page, as GitHub gives them or as saved in settings; null if either is unusable.</summary>
+    public static AppRelease? Create(string tag, string url)
+    {
+        var number = tag.Length > 1 && tag[0] is 'v' or 'V' ? tag[1..] : tag;
+        if (!Version.TryParse(number, out var version)) return null;
+        // The link is opened in the browser: only ever a page on github.com.
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var page)
+            || !page.AbsoluteUri.StartsWith("https://github.com/", StringComparison.Ordinal)) return null;
+        return new AppRelease(ThreePart(version), tag, page);
     }
 
     /// <summary>Assembly versions have four parts; releases are tagged with three.</summary>

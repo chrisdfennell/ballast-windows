@@ -45,6 +45,16 @@ public class AppUpdateCheckTests
     public void ForeignUrlIsNull(string url) => Assert.Null(AppUpdateCheck.ParseLatest(Release(url: url)));
 
     [Fact]
+    public void RebuildsSavedRelease()
+    {
+        const string page = "https://github.com/chrisdfennell/ballast-windows/releases/tag/v1.2.0";
+        Assert.Equal(new AppRelease(new Version(1, 2, 0), "v1.2.0", new Uri(page)), AppUpdateCheck.Create("v1.2.0", page));
+        Assert.Null(AppUpdateCheck.Create("", ""));          // nothing saved yet
+        Assert.Null(AppUpdateCheck.Create("v1.2.0", ""));
+        Assert.Null(AppUpdateCheck.Create("v1.2.0", "https://evil.example/x")); // a hand-edited settings file
+    }
+
+    [Fact]
     public void IsNewerIgnoresRevision()
     {
         AppRelease Latest(string v) => AppUpdateCheck.ParseLatest(Release(tag: v))!;
