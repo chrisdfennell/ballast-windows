@@ -110,7 +110,7 @@ internal sealed class TrayApp : ApplicationContext
         {
             _imageRegistry = _registry = new RegistryClient();
             _github = new HttpClient();
-            _homeAssistant = new HttpClient();
+            _homeAssistant = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }); // the payload goes to that URL only
         }
 
         _tray = new NotifyIcon { Text = "Ballast", Visible = true };
@@ -320,6 +320,8 @@ internal sealed class TrayApp : ApplicationContext
         if (_homeAssistant is null || !Settings.HomeAssistantEnabled || !Settings.IsConfigured) return;
         if (!HomeAssistantBridge.IsValidWebhookUrl(Settings.HomeAssistantWebhookUrl)) return;
         if (!refreshed && DateTimeOffset.Now - _haTried < HomeAssistantBridge.Heartbeat) return;
+        // A NAS still on its first refresh (after start, or just added) would go out as unreachable.
+        if (!HomeAssistantBridge.AllAnswered(_sessions.Where(s => s.Profile.IsConfigured).Select(s => s.Store))) return;
         await SendToHomeAssistantAsync(Settings.HomeAssistantWebhookUrl.Trim(), force: false);
     }
 
@@ -434,7 +436,7 @@ internal sealed class TrayApp : ApplicationContext
             await FetchStatsAsync(session);
             var id = session.Profile.Id;
             if (!_diskWatch.TryBegin(id, DateTimeOffset.Now)) return;
-            if (await _quiet.RunAsync(session.Store.DiskAsync) is not { } disks || _quitting) return;
+            if (await _quiet.RunAsync(session.Store.DiskAsync) is not { } disks || _quitting || !_sessions.Contains(session)) return;
             foreach (var full in _diskWatch.Update(id, disks, DiskThreshold)) NotifyDiskFull(session, full);
             _popup?.Render();
         }

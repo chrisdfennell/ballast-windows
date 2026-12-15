@@ -144,7 +144,7 @@ public sealed class NasProfileTests : IDisposable
         var mine = Path.Combine(_dir, $"history-{id}.json");
         Assert.Equal(mine, Path.Combine(_dir, AppSettings.Load(SettingsPath).Nases[0].HistoryFileName));
         Assert.Equal("[1.1 history]", File.ReadAllText(mine));
-        Assert.False(File.Exists(legacy));
+        Assert.Equal("[1.1 history]", File.ReadAllText(legacy)); // copied, not moved: 1.2 still finds its history
 
         // An older Ballast run in between writes a new history.json: both files stay as they are.
         File.WriteAllText(legacy, "[newer 1.1 history]");

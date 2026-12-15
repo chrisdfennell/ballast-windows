@@ -309,8 +309,8 @@ internal sealed class SettingsForm : Form
         Row(grid, null, testRow);
         Row(grid, null, new Label
         {
-            Text = "When this is on, Ballast sends the names of your NASes and containers, their state and health, and how full " +
-                   "the disks are to this URL: when something changes, and every 5 minutes so Home Assistant can tell if Ballast stops. " +
+            Text = "When this is on, Ballast sends the names of your NASes, containers and Compose projects, their state and health, " +
+                   "and the disks' mount paths and how full they are to this URL: when something changes, and every 5 minutes so Home Assistant can tell if Ballast stops. " +
                    "It goes to this URL and nowhere else.",
             AutoSize = true, MaximumSize = new Size(460, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 12, 3, 3),
         });

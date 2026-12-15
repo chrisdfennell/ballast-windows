@@ -105,7 +105,7 @@ public sealed class AppSettings
 
     /// <summary>
     /// Makes 1.1's single NAS the first profile. Nothing is written here: the file takes the new shape at the next save.
-    /// Its history.json becomes that profile's history file, once.
+    /// Its history.json is copied to that profile's history file, once; the original stays for going back to 1.2.
     /// </summary>
     private void Migrate(NasProfile legacy, string directory)
     {
@@ -117,12 +117,12 @@ public sealed class AppSettings
         {
             var old = Path.Combine(directory, "history.json");
             var mine = Path.Combine(directory, legacy.HistoryFileName);
-            if (File.Exists(old) && !File.Exists(mine)) File.Move(old, mine);
+            if (File.Exists(old) && !File.Exists(mine)) File.Copy(old, mine);
         }
         catch (Exception e)
         {
-            // The history stays in history.json; a failed rename never costs the settings.
-            ReportError("Moving history.json to this NAS's history file", e);
+            // The history stays in history.json; a failed copy never costs the settings.
+            ReportError("Copying history.json to this NAS's history file", e);
         }
     }
 

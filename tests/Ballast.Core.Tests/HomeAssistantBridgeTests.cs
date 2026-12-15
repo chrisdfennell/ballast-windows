@@ -86,6 +86,29 @@ public sealed class HomeAssistantBridgeTests
         Assert.True(HomeAssistantBridge.IsDue(sig, Now, HomeAssistantBridge.Signature(stopped), Now.AddSeconds(30)));
     }
 
+    // After a start, or a NAS just added: a store on its first refresh holds the routine sends back, so
+    // Home Assistant never hears "unreachable" from a NAS that is only connecting.
+    [Fact]
+    public async Task WaitsForEveryNasFirstAnswer()
+    {
+        var (a, b) = (new NasProfile { Name = "nas", SshDestination = "admin@nas" }, new NasProfile { Name = "off", SshDestination = "admin@off" });
+        var settings = new AppSettings { Nases = [a, b] };
+        var answering = new ContainerStore(settings, _ => new DemoContainerSource(), new NoProbe(), profile: a);
+        var off = DemoContainerSource.Backup();
+        off.Unreachable = true;
+        var down = new ContainerStore(settings, _ => off, new NoProbe(), profile: b);
+
+        Assert.False(HomeAssistantBridge.AllAnswered([answering, down]));
+        var early = JsonDocument.Parse(HomeAssistantBridge.BuildPayload([NasSnapshot.Of("nas", answering, [])], Now, "1.3.0")).RootElement;
+        Assert.False(early.GetProperty("nases")[0].GetProperty("reachable").GetBoolean()); // what it would have said
+
+        await answering.RefreshAsync();
+        Assert.False(HomeAssistantBridge.AllAnswered([answering, down]));
+        await down.RefreshAsync(); // an error is an answer: that NAS really can't be reached
+        Assert.True(HomeAssistantBridge.AllAnswered([answering, down]));
+        Assert.True(HomeAssistantBridge.AllAnswered([]));
+    }
+
     // An unreachable NAS: reachable false, its error, and no containers or disks (not its last known ones).
     [Fact]
     public async Task PayloadMarksUnreachableNas()

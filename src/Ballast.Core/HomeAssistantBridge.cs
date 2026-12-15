@@ -52,6 +52,12 @@ public static class HomeAssistantBridge
         return at >= 0 && uri.AbsolutePath.Length > at + WebhookPath.Length;
     }
 
+    /// <summary>
+    /// Whether every NAS has had its first answer (containers or an error). Before that a NAS is only connecting,
+    /// and sending would tell Home Assistant it can't be reached; the routine sends wait for this.
+    /// </summary>
+    public static bool AllAnswered(IEnumerable<ContainerStore> stores) => stores.All(s => s.LastRefresh is not null || s.LastError is not null);
+
     /// <summary>ok, attention or stopped, by the rules of the tray's problem count.</summary>
     public static string Status(Container c, StatusAssessment a) =>
         !c.State.IsUp() ? "stopped" : ContainerStore.NeedsAttention(c, a) ? "attention" : "ok";

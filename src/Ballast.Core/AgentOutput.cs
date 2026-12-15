@@ -168,10 +168,10 @@ public static class AgentOutputParser
             {
                 var id = DecodeString(fields[1]) ?? throw new FormatException("null id");
                 var cpu = DecodeString(fields[2]) ?? "";
+                // docker's "--" (starting or stopping): no figures at all, so the row shows nothing rather than zeros.
+                if (!double.TryParse(cpu.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var p)) continue;
                 var memory = (DecodeString(fields[3]) ?? "").Split('/');
-                result[id] = new ContainerStats(id,
-                    double.TryParse(cpu.Trim().TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var p) ? p : 0,
-                    Bytes(memory[0]), memory.Length > 1 ? Bytes(memory[1]) : 0);
+                result[id] = new ContainerStats(id, p, Bytes(memory[0]), memory.Length > 1 ? Bytes(memory[1]) : 0);
             }
             catch (Exception ex) when (ex is not AgentParseException) { throw Bad(line, ex.Message); }
         }

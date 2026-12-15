@@ -139,7 +139,7 @@ public class StatsAndDiskTests
     {
         // What docker prints for a container that is starting or stopping.
         var stats = AgentOutputParser.ParseStats("#ballast 1\r\n\"stat\"\t\"a1\"\t\"--\"\t\"-- / --\"\r\n\"stat\"\t\"b2\"\t\"0.00%\"\t\"0B / 0B\"\r\n#end 2\r\n");
-        Assert.Equal(new ContainerStats("a1", 0, 0, 0), stats["a1"]);
+        Assert.False(stats.ContainsKey("a1")); // no figures: the row shows nothing
         Assert.Equal(new ContainerStats("b2", 0, 0, 0), stats["b2"]);
         Assert.Empty(AgentOutputParser.ParseStats("#ballast 1\n#end 0\n"));
         Assert.Throws<AgentParseException>(() => AgentOutputParser.ParseStats("#ballast 1\n\"stat\"\t\"a1\"\t\"1%\"\t\"1B / 2B\"\n"));
@@ -779,11 +779,10 @@ public class AgentScriptTests
         var (code, stdout, stderr) = Run(FakeDocker(), "stats");
         Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
         var stats = AgentOutputParser.ParseStats(stdout);
-        Assert.Equal(2, stats.Count);
-        var first = stats.Values.Single(s => s.CpuPercent > 0);
+        Assert.Contains("\"--\"", stdout); // the agent passes docker's "--" on; the parser leaves that container out
+        var first = Assert.Single(stats.Values);
         Assert.Equal(3.12, first.CpuPercent);
         Assert.Equal(412L << 20, first.MemoryBytes);
-        Assert.Single(stats.Values, s => s is { CpuPercent: 0, MemoryBytes: 0, MemoryLimitBytes: 0 });
     }
 
     [Fact]
