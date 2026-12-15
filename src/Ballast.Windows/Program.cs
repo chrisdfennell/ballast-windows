@@ -460,6 +460,15 @@ internal static class SmokeTest
             if (names != $"{first.Name}, backup-nas") throw new InvalidOperationException($"Settings listed \"{names}\"");
             Open<SettingsForm>()!.Close();
         }));
+        steps.Enqueue(("two NASes: history while one is removed", () =>
+        {
+            // History kept open while backup-nas is removed (the demo's settings saved without it, as each demo start does): the NAS column goes.
+            app.ShowHistory();
+            app.RemoveNas(backup.Profile);
+            var columns = string.Join(", ", Open<HistoryForm>()!.ColumnNames);
+            if (columns != "When, Container, What happened, Down for") throw new InvalidOperationException($"History columns after removing a NAS \"{columns}\"");
+            Open<HistoryForm>()!.Close();
+        }));
     }
 
     private static void Expect((string Title, string[] Arguments) shown, string title, params string[] arguments)

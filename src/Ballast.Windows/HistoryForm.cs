@@ -28,12 +28,6 @@ internal sealed class HistoryForm : Form
         ClientSize = new Size(720, 460);
         MinimizeBox = false;
 
-        _list.Columns.Add("When", 150);
-        if (app.SeveralNases) _list.Columns.Add("NAS", 110);
-        _list.Columns.Add("Container", 160);
-        _list.Columns.Add("What happened", 280);
-        _list.Columns.Add("Down for", 100);
-
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(6) };
         bar.Controls.Add(new Label { Text = "Show", AutoSize = true, Margin = new Padding(3, 7, 3, 3) });
         bar.Controls.Add(_filter);
@@ -58,6 +52,16 @@ internal sealed class HistoryForm : Form
 
     public void Reload()
     {
+        // A NAS added or removed while the window is open: the NAS column comes or goes with it.
+        if (_list.Columns.Count == 0 || (_list.Columns.Count == 5) != _app.SeveralNases)
+        {
+            _list.Columns.Clear();
+            _list.Columns.Add("When", 150);
+            if (_app.SeveralNases) _list.Columns.Add("NAS", 110);
+            _list.Columns.Add("Container", 160);
+            _list.Columns.Add("What happened", 280);
+            _list.Columns.Add("Down for", 100);
+        }
         var selected = _filter.SelectedItem as string;
         var names = _app.Sessions.SelectMany(s => s.Store.History).Select(e => e.ContainerName).Distinct().Order(StringComparer.CurrentCultureIgnoreCase).ToList();
         _filter.BeginUpdate();
@@ -72,7 +76,7 @@ internal sealed class HistoryForm : Form
     private void Fill()
     {
         var name = _filter.SelectedIndex > 0 ? _filter.SelectedItem as string : null;
-        var several = _list.Columns.Count == 5; // as when the window opened
+        var several = _list.Columns.Count == 5; // as Reload laid them out
         // Each NAS's downtimes from its own history, newest first; several NASes' interleaved by time.
         var events = _app.Sessions.SelectMany(s =>
         {
