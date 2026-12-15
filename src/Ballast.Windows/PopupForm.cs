@@ -19,7 +19,7 @@ internal sealed class PopupForm : Form
     private readonly TextBox _filter = new() { BorderStyle = BorderStyle.FixedSingle };
     private readonly Label _banner = new() { AutoSize = false, Padding = new Padding(8, 6, 8, 6), Visible = false, Cursor = Cursors.Hand };
     private readonly ContainerList _list;
-    private readonly Label _footer = new() { AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+    private readonly LinkLabel _footer = new() { AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, LinkBehavior = LinkBehavior.HoverUnderline };
     private bool _showStopped;
     private string? _bannerAction;
     // Control.Visible reads false while the window itself is hidden, so keep our own flag for layout.
@@ -64,6 +64,7 @@ internal sealed class PopupForm : Form
             if (e.KeyCode == Keys.Down) { _list.Focus(); _list.SelectFirst(); e.Handled = true; }
         };
         _banner.Click += (_, _) => OnBannerClick();
+        _footer.LinkClicked += (_, _) => { Hide(); _app.OpenNewerRelease(); };
 
         Controls.AddRange([_title, _summary, _refresh, _history, _settings, _runningTab, _stoppedTab, _filter, _banner, _list, _footer]);
         ApplyTheme();
@@ -102,6 +103,7 @@ internal sealed class PopupForm : Form
         }
         _summary.ForeColor = _theme.SubtleText;
         _footer.ForeColor = _theme.SubtleText;
+        _footer.LinkColor = _footer.ActiveLinkColor = _footer.VisitedLinkColor = _theme.Accent;
         _filter.BackColor = _theme.Surface;
         foreach (var b in new[] { _refresh, _history, _settings }) b.Theme = _theme;
         foreach (var t in new[] { _runningTab, _stoppedTab }) t.Theme = _theme;
@@ -256,7 +258,11 @@ internal sealed class PopupForm : Form
         if (store.HostSelection is { } host)
             parts.Add(host.IsRemote ? $"via {host.Host} (remote)" : $"via {host.Host}");
         if (store.IsCheckingForUpdates) parts.Add("checking for image updates");
+        // First, so a long footer cuts off the other parts rather than the link.
+        if (_app.NewerRelease is { } release) parts.Insert(0, $"Ballast {release.Version.ToString(3)} is out · Download");
         _footer.Text = string.Join("  ·  ", parts);
+        _footer.Links.Clear();
+        if (_app.NewerRelease is not null) _footer.Links.Add(_footer.Text.IndexOf("Download", StringComparison.Ordinal), "Download".Length);
     }
 
     private static Color Blend(Color a, Color b, double amount) => Color.FromArgb(
@@ -302,6 +308,7 @@ internal sealed class PopupForm : Form
             case Keys.Control | Keys.R or Keys.F5: _ = _app.Store.RefreshNowAsync(); return true;
             case Keys.Control | Keys.Oemcomma: _app.ShowSettings(); return true;
             case Keys.Control | Keys.Y: _app.ShowHistory(); return true;
+            case Keys.Control | Keys.L when _list.SelectedOrFirst is { } logsFor: _app.ShowLogs(logsFor); return true;
             case Keys.Control | Keys.Tab or Keys.Control | Keys.Shift | Keys.Tab:
                 _showStopped = !_showStopped; Render(); return true;
             case Keys.Control | Keys.D1: _showStopped = false; Render(); return true;

@@ -385,24 +385,29 @@ public sealed class ContainerStore
 
     private static Task RunDetached(Func<Task> work) => work();
 
-    /// <summary>Starts, stops or restarts a container, then refreshes so the result is seen, not inferred.</summary>
-    public async Task PerformAsync(ContainerAction action, Container container)
+    /// <summary>
+    /// Starts, stops or restarts a container, then refreshes so the result is seen, not inferred.
+    /// Returns this action's own failure (null when it worked or was already busy): ActionError is shared,
+    /// and another action may have reset it by the time this one finishes.
+    /// </summary>
+    public async Task<string?> PerformAsync(ContainerAction action, Container container)
     {
-        if (!_busy.Add(container.Id)) return;
+        if (!_busy.Add(container.Id)) return null;
         ActionError = null;
         _recentActions[container.Name] = DateTimeOffset.Now;
         OnChanged();
+        string? error = null;
         try
         {
             await _makeSource(_settings).PerformAsync(action, container.Id);
         }
         catch (BallastException e)
         {
-            ActionError = $"{action.Verb()} {container.DisplayName} failed — {e.Hint}";
+            ActionError = error = $"{action.Verb()} {container.DisplayName} failed — {e.Hint}";
         }
         catch (Exception e)
         {
-            ActionError = $"{action.Verb()} {container.DisplayName} failed — {e.Message}";
+            ActionError = error = $"{action.Verb()} {container.DisplayName} failed — {e.Message}";
         }
         finally
         {
@@ -410,9 +415,30 @@ public sealed class ContainerStore
         }
         _recentActions[container.Name] = DateTimeOffset.Now;
         await RefreshNowAsync();
+        return error;
+    }
+
+    /// <summary>
+    /// One action on several containers in turn, such as a whole project. Before each turn every container not yet
+    /// handled is stamped as the user's own, so a dependent that exits while an earlier one stops is a stop, not a crash.
+    /// Returns each container's own failure.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> PerformAllAsync(ContainerAction action, IReadOnlyList<Container> containers)
+    {
+        var failures = new List<string>();
+        for (var i = 0; i < containers.Count; i++)
+        {
+            var now = DateTimeOffset.Now; // stamped again each turn: a long batch outlasts UserActionWindow
+            foreach (var c in containers.Skip(i)) _recentActions[c.Name] = now;
+            if (await PerformAsync(action, containers[i]) is { } error) failures.Add(error); // null when it worked or was already busy
+        }
+        return failures;
     }
 
     public void DismissActionError() { ActionError = null; OnChanged(); }
+
+    /// <summary>A container's last log lines, by name, so a window follows it across a recreate.</summary>
+    public Task<IReadOnlyList<LogLine>> LogsAsync(string containerName) => _makeSource(_settings).LogsAsync(containerName);
 
     /// <summary>Runs the agent's check, for the Settings "Test connection" button.</summary>
     public async Task<(AgentCheck? Check, BallastException? Error)> TestConnectionAsync(AppSettings? candidate = null)

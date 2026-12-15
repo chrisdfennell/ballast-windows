@@ -28,11 +28,15 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 **At a glance**
 
 - **Every container at a glance**, grouped by Compose project, with health, uptime and the ports it publishes.
-- **One click** to open a container's web UI, or to start, stop and restart it.
+- **One click** to open a container's web UI, or to start, stop and restart it. Right-click a project's header to restart, stop or start all of its containers shown in the list.
+- **Logs** for any container, running or stopped: the last 500 lines, with a filter and Follow.
+- **A shell in any running container**, in Windows Terminal, over your own SSH key.
 - **Image updates** flagged per container, with the `docker compose pull && up -d` line ready to copy.
 - **History** of crashes, restarts, stops and updates, and a tray dot that turns amber or red when something isn't healthy.
+- **A Windows notification when a container crashes**, with **Restart** and **Logs** buttons on it.
 - **Works with most NAS brands**: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster and plain Linux.
 - **A setup wizard** that does the SSH key, the agent and the checks for you. Your NAS password is used once and never saved.
+- **Tells you when a new Ballast is out**: it asks GitHub once a day and puts a download link in the popup and the tray menu.
 
 ## Screenshots
 
@@ -63,8 +67,8 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 
 From the [latest release](https://github.com/chrisdfennell/ballast-windows/releases/latest), take either:
 
-- **`Ballast-Setup-<version>-x64.exe`**: the installer. It installs for your Windows account only (no admin prompt), into `%LOCALAPPDATA%\Programs\Ballast`, adds Start menu shortcuts for Ballast and its demo, and has a normal uninstaller under Settings > Apps. Running a newer installer upgrades in place and keeps your settings.
-- **`Ballast-<version>-x64.exe`**: the same app as one file. Nothing to install and no .NET needed; put it anywhere and run it.
+- **`Ballast-Setup-<version>-x64.exe`**: the installer. It installs for your Windows account only (no admin prompt), into `%LOCALAPPDATA%\Programs\Ballast`, adds Start menu shortcuts for Ballast and its demo, and has a normal uninstaller under Settings > Apps, which also clears Ballast's notifications. Running a newer installer upgrades in place and keeps your settings.
+- **`Ballast-<version>-x64.exe`**: the same app as one file. Nothing to install and no .NET needed; put it anywhere and run it. Its notifications leave a little behind in your Windows account: their registration under `HKEY_CURRENT_USER` and an icon in `%LOCALAPPDATA%\ToastNotificationManagerCompat`. Before you delete the file, run `Ballast.exe --cleanup-notifications` (with the file's own name) to remove them.
 
 `SHA256SUMS.txt` lists the checksums of both.
 
@@ -136,10 +140,14 @@ What the wizard does differently for each NAS, and what it can't do for you:
 
 ## Using it
 
-- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit.
-- Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
-- Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+Y history, Ctrl+, settings, Esc close.
+- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit, plus *Download Ballast x.y.z…* when a new version is out.
+- Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, logs, a shell, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
+- Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+L logs for the selected row (from the filter box, the first match), Ctrl+Y history, Ctrl+, settings, Esc close.
+- **Logs** (row menu or Ctrl+L) opens a window with the container's last 500 lines, newest at the bottom, in your local time. Type in the filter (Ctrl+F) to show only matching lines, tick **Follow** to read it again every 3 seconds while the window is open, and **Copy** copies the lines shown. With an agent installed on the NAS (Installed mode) from before Ballast 1.2, the window asks you to run *Set up…* again to update it.
+- **Open a shell** (row menu, running containers) opens a new Windows Terminal tab (or, if Windows Terminal isn't installed, an ssh window that stays open after an error so you can read it) with `docker exec -it` into the container, bash if it has it, otherwise sh. It is your own SSH session with your own key, not the agent: when Ballast uses sudo, sudo may ask for your password there.
+- **Right-click a project's header** (shown when containers are grouped by Compose project) for *Restart all* and *Stop all…* on the Running tab, or *Start all* on the Stopped tab. They act on that project's containers shown under the header, so a filter you typed narrows them too, and hidden containers are never touched. The containers go one after another, each row showing its progress, and anything that failed is listed in one message at the end.
 - The tray icon gets an amber or red dot when something that should be running isn't healthy.
+- When a container stops unexpectedly, a Windows notification says which one and why. **Restart** and **Logs** on the notification act on that container; clicking the notification itself opens the list. Several at once share one notification with *Open Ballast*, and the one for a new version of Ballast has **Download**. Turn them off under *Settings > General*, or for one container with *Don't notify me about this one* in its row menu.
 
 ### Container labels
 
@@ -147,23 +155,25 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 
 ## What's different from the Mac version
 
-- Tray icon and popup window instead of a menu bar item and popover; balloon notifications instead of macOS notifications; Ctrl+Alt+B instead of ⌥⌘B.
+- Tray icon and popup window instead of a menu bar item and popover; Windows notifications, with Restart and Logs buttons, instead of macOS notifications; Ctrl+Alt+B instead of ⌥⌘B.
 - Works with more than Synology: the agent finds Docker on QNAP, Asustor, Unraid, TrueNAS SCALE, OpenMediaVault and plain Linux, and the new Inline mode needs nothing installed, for systems that wipe `/usr/local/bin` at reboot.
 - Windows' OpenSSH can't share one connection between commands, so every refresh opens a new SSH connection. It's quick on a LAN; if you notice it on a slow link, raise the refresh interval.
 - Setup is a wizard in the app that asks for the NAS password once; the PowerShell scripts are still there for the command line.
-- No in-app check for new versions yet; new versions are published as GitHub releases.
 - Optional *Start Ballast when I sign in to Windows* setting (off by default).
 
 ## Privacy
 
-Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest; turn it off under Settings > General.
+Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is two checks, each with its own switch under Settings > General:
+
+- the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest;
+- the new-version check, which asks GitHub (`api.github.com`) once a day for the latest Ballast for Windows release. It sends nothing but the request itself, with Ballast's version in the User-Agent.
 
 ## Building
 
 Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
 
 1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
-2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab and History, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
 3. The exe, the installer and the checksums are kept with each run under *Actions*.
 
 Screenshots are only taken when you start a build by hand (*Actions* > *Build* > *Run workflow*) or push a release tag. That run also saves each window in light and dark mode and puts the pictures on the `screenshots` branch, which the README shows.

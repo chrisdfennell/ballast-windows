@@ -8,7 +8,8 @@ namespace Ballast.Windows;
 /// <summary>The rows in the popup: a header per compose stack, then one row per container.</summary>
 internal sealed class ContainerList : Control
 {
-    private sealed record Row(string? Header, Container? Container);
+    /// <summary>A header row carries its group's containers, for the project menu.</summary>
+    private sealed record Row(string? Header, Container? Container, IReadOnlyList<Container>? Group = null);
 
     private readonly TrayApp _app;
     private Theme _theme;
@@ -48,7 +49,7 @@ internal sealed class ContainerList : Control
         var rows = new List<Row>();
         foreach (var g in groups)
         {
-            if (showHeaders) rows.Add(new Row(g.Name, null));
+            if (showHeaders) rows.Add(new Row(g.Name, null, g.Containers));
             rows.AddRange(g.Containers.Select(c => new Row(null, c)));
         }
         var before = ContentHeight;
@@ -238,11 +239,18 @@ internal sealed class ContainerList : Control
 
     private int IndexAt(Point p)
     {
+        var i = RowAt(p);
+        return i >= 0 && _rows[i].Container is not null ? i : -1;
+    }
+
+    /// <summary>Any row, headers included.</summary>
+    private int RowAt(Point p)
+    {
         var y = -_scroll;
         for (var i = 0; i < _rows.Count; i++)
         {
             var h = _rows[i].Header is null ? RowHeight : HeaderHeight;
-            if (p.Y >= y && p.Y < y + h) return _rows[i].Container is null ? -1 : i;
+            if (p.Y >= y && p.Y < y + h) return i;
             y += h;
         }
         return -1;
@@ -290,6 +298,11 @@ internal sealed class ContainerList : Control
     {
         base.OnMouseUp(e);
         Focus();
+        if (e.Button == MouseButtons.Right && RowAt(e.Location) is var at and >= 0 && _rows[at].Group is { } group)
+        {
+            ProjectMenu(_app, group)?.Show(this, e.Location);
+            return;
+        }
         var index = IndexAt(e.Location);
         if (index < 0) return;
         _selected = index;
@@ -340,6 +353,10 @@ internal sealed class ContainerList : Control
         }
         base.OnKeyDown(e);
     }
+
+    /// <summary>The selected container, else the first one shown: Ctrl+L from the filter box opens the top match.</summary>
+    public Container? SelectedOrFirst =>
+        (_selected >= 0 ? _rows[_selected].Container : null) ?? _rows.Select(r => r.Container).FirstOrDefault(c => c is not null);
 
     public void SelectFirst()
     {
@@ -394,6 +411,11 @@ internal sealed class ContainerList : Control
                 menu.Items.Add($"Open port {other.HostPort?.ToString() ?? other.Url.Port.ToString()}", null, (_, _) => Open(other.Url));
             menu.Items.Add(new ToolStripSeparator());
         }
+
+        // Stopped containers too: their last lines usually say why they stopped.
+        menu.Items.Add(new ToolStripMenuItem("Logs", null, (_, _) => _app.ShowLogs(c)) { ShortcutKeyDisplayString = "Ctrl+L" });
+        if (up) menu.Items.Add("Open a shell", null, async (_, _) => await _app.OpenShellAsync(c));
+        menu.Items.Add(new ToolStripSeparator());
 
         if (up)
         {
@@ -450,6 +472,36 @@ internal sealed class ContainerList : Control
         }
 
         menu.Closed += (_, _) => BeginInvoke(() => menu.Dispose());
+        return menu;
+    }
+
+    /// <summary>
+    /// A compose project's header menu: restart or stop the running ones, start the stopped ones.
+    /// Null for the loose containers under "Other", which aren't a project.
+    /// </summary>
+    internal static ContextMenuStrip? ProjectMenu(TrayApp app, IReadOnlyList<Container> group)
+    {
+        if (group.Count == 0 || group[0].ComposeProject is not { } project) return null;
+        var running = group.Where(c => c.State.IsUp()).ToList();
+        var stopped = group.Where(c => !c.State.IsUp()).ToList();
+        var busy = app.IsProjectBusy(project) || group.Any(app.Store.IsBusy);
+        var menu = new ContextMenuStrip();
+        void Add(string text, EventHandler click) => menu.Items.Add(text, null, click).Enabled = !busy;
+
+        if (running.Count > 0)
+        {
+            Add("Restart all", async (_, _) => await app.PerformAllAsync(project, ContainerAction.Restart, running));
+            Add("Stop all…", async (_, _) =>
+            {
+                var what = running.Count == 1 ? "the container" : $"the {running.Count} containers";
+                var answer = MessageBox.Show($"Stop {what} in {project}?", "Ballast", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+                if (answer == DialogResult.OK) await app.PerformAllAsync(project, ContainerAction.Stop, running);
+            });
+        }
+        if (stopped.Count > 0)
+            Add("Start all", async (_, _) => await app.PerformAllAsync(project, ContainerAction.Start, stopped));
+
+        menu.Closed += (_, _) => menu.BeginInvoke(() => menu.Dispose());
         return menu;
     }
 }

@@ -74,6 +74,13 @@ public sealed class SshContainerSource : IContainerSource
 
     public async Task<AgentCheck> CheckAsync() => ParseCheck(await RunAgentAsync("check").ConfigureAwait(false));
 
+    public async Task<IReadOnlyList<LogLine>> LogsAsync(string container)
+    {
+        var output = await RunAgentAsync("logs", container, TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+        try { return AgentOutputParser.ParseLogs(output); }
+        catch (AgentParseException e) { throw BallastException.FromParse(e); }
+    }
+
     public async Task<Dictionary<string, ContainerImage>> ImagesAsync()
     {
         var output = await RunAgentAsync("images").ConfigureAwait(false);
@@ -101,8 +108,8 @@ public sealed class SshContainerSource : IContainerSource
         return result.Stdout;
     }
 
-    private static readonly Regex SafeArgument = new(@"^[A-Za-z0-9][A-Za-z0-9_.-]*$", RegexOptions.Compiled);
-    private static readonly Regex SafePath = new(@"^/[A-Za-z0-9_./-]+$", RegexOptions.Compiled);
+    internal static readonly Regex SafeArgument = new(@"^[A-Za-z0-9][A-Za-z0-9_.-]*$", RegexOptions.Compiled);
+    internal static readonly Regex SafePath = new(@"^/[A-Za-z0-9_./-]+$", RegexOptions.Compiled);
 
     /// <summary>Built as a static function so the exact flags are easy to assert on.</summary>
     public static List<string> SshArguments(
@@ -127,22 +134,7 @@ public sealed class SshContainerSource : IContainerSource
             // unlike the Mac version each refresh makes a fresh connection.
             "-T",
         };
-        foreach (var path in identityFiles ?? [])
-            args.AddRange(["-o", $"IdentityFile={path}"]);
-        // Setup saves ssh://user@host:port off port 22. Hand ssh.exe -p and user@host instead:
-        // OpenSSH 9.x rejects the URI form when the host is a bracketed IPv6 address.
-        if (destination.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!Uri.TryCreate(destination, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
-                throw new BallastException(BallastErrorKind.NotConfigured, "Couldn't read the SSH destination.");
-            var host = uri.Host.Trim('[', ']');
-            if (host.StartsWith('-')) throw new BallastException(BallastErrorKind.NotConfigured, "Host can't start with '-'.");
-            if (uri.Port > 0) args.AddRange(["-p", uri.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
-            destination = uri.UserInfo.Length > 0 ? $"{Uri.UnescapeDataString(uri.UserInfo)}@{host}" : host;
-        }
-        // A destination can't be allowed to look like an option.
-        if (destination.StartsWith('-')) throw new BallastException(BallastErrorKind.NotConfigured, "Destination can't start with '-'.");
-        args.Add(destination);
+        AddKeysAndDestination(args, destination, identityFiles);
 
         // ssh joins everything after the destination into one remote shell command,
         // so every word is checked to be shell-inert rather than quoted.
@@ -165,6 +157,30 @@ public sealed class SshContainerSource : IContainerSource
             args.Add(argument);
         }
         return args;
+    }
+
+    /// <summary>
+    /// The identity files, then the destination (an ssh:// URI becomes -p and user@host).
+    /// Shared with <see cref="ShellCommand"/> so both reach the NAS the same way.
+    /// </summary>
+    internal static void AddKeysAndDestination(List<string> args, string destination, IReadOnlyList<string>? identityFiles)
+    {
+        foreach (var path in identityFiles ?? [])
+            args.AddRange(["-o", $"IdentityFile={path}"]);
+        // Setup saves ssh://user@host:port off port 22. Hand ssh.exe -p and user@host instead:
+        // OpenSSH 9.x rejects the URI form when the host is a bracketed IPv6 address.
+        if (destination.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(destination, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
+                throw new BallastException(BallastErrorKind.NotConfigured, "Couldn't read the SSH destination.");
+            var host = uri.Host.Trim('[', ']');
+            if (host.StartsWith('-')) throw new BallastException(BallastErrorKind.NotConfigured, "Host can't start with '-'.");
+            if (uri.Port > 0) args.AddRange(["-p", uri.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+            destination = uri.UserInfo.Length > 0 ? $"{Uri.UnescapeDataString(uri.UserInfo)}@{host}" : host;
+        }
+        // A destination can't be allowed to look like an option.
+        if (destination.StartsWith('-')) throw new BallastException(BallastErrorKind.NotConfigured, "Destination can't start with '-'.");
+        args.Add(destination);
     }
 
     private AgentCheck ParseCheck(string output)

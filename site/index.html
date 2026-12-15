@@ -86,10 +86,16 @@
       <h2 id="features-title">Leave the NAS's web page closed.</h2>
       <dl class="facts">
         <div><dt>Start, stop and restart from the row.</dt>
-          <dd>Hover a container for Open and Restart. Right-click it for the rest: other ports, stop, copy the URL, hide it, mute it.</dd></div>
+          <dd>Hover a container for Open and Restart. Right-click it for the rest: other ports, stop, logs, a shell, copy the URL, hide it, mute it.</dd></div>
+        <div><dt>Restart a whole project.</dt>
+          <dd>Right-click a Compose project's header to restart, stop or start all of its containers, one after another.</dd></div>
+        <div><dt>Read the logs without signing in.</dt>
+          <dd>The last 500 lines of any container, running or stopped, with a filter and Follow to keep reading as it writes.</dd></div>
+        <div><dt>A shell in any running container.</dt>
+          <dd>Opens in Windows Terminal over your own SSH key, with bash if the container has it.</dd></div>
         <div><dt>A dot on the tray icon when something's wrong.</dt>
           <dd><span class="trays" aria-hidden="true"><span class="tray-ic"></span><span class="tray-ic amber"></span><span class="tray-ic red"></span></span>
-            Amber when a container is unhealthy or restarting, red when one that should be running is down. Real crashes get a notification; planned restarts don't.</dd></div>
+            Amber when a container is unhealthy or restarting, red when one that should be running is down. Real crashes get a Windows notification with Restart and Logs buttons; planned restarts don't.</dd></div>
         <div><dt>A blue dot means a newer image.</dt>
           <dd>Ballast checks whether a container's image has a newer release, but never pulls or updates anything itself. The <code>docker compose pull &amp;&amp; up -d</code> line is a right-click away.</dd></div>
         <div><dt>See what happened at 3 a.m.</dt>
@@ -97,9 +103,11 @@
         <div><dt>Works with the NAS you have.</dt>
           <dd><ul class="brands"><li>Synology</li><li>QNAP</li><li>Unraid</li><li>TrueNAS SCALE</li><li>OpenMediaVault</li><li>Asustor</li><li>TerraMaster</li><li>any Linux server</li></ul></dd></div>
         <div><dt>Keyboard all the way.</dt>
-          <dd><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> opens it from anywhere, <kbd>Ctrl</kbd>+<kbd>F</kbd> filters, arrows and <kbd>Enter</kbd> open a container, <kbd>Esc</kbd> closes.</dd></div>
+          <dd><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> opens it from anywhere, <kbd>Ctrl</kbd>+<kbd>F</kbd> filters, <kbd>Ctrl</kbd>+<kbd>L</kbd> shows the logs, arrows and <kbd>Enter</kbd> open a container, <kbd>Esc</kbd> closes.</dd></div>
         <div><dt>Try it before you set anything up.</dt>
           <dd>The <em>Ballast demo</em> shortcut opens ten sample containers with every status, and keeps its settings apart from the real ones.</dd></div>
+        <div><dt>Knows when a new Ballast is out.</dt>
+          <dd>It asks GitHub once a day and puts a download link in the popup and the tray menu.</dd></div>
       </dl>
     </div>
   </section>
@@ -111,7 +119,7 @@
         <li><b>No account.</b> There's nothing to sign up for.</li>
         <li><b>No tracking.</b> Ballast sends nothing about you or your containers anywhere.</li>
         <li><b>No saved password.</b> Setup uses it once. After that Ballast signs in with its own key, kept in your user folder.</li>
-        <li><b>One outside call, and you can turn it off.</b> The image-update check asks Docker Hub or GHCR for the newest version of each image.</li>
+        <li><b>Two outside calls, and you can turn both off.</b> The image-update check asks Docker Hub or GHCR for the newest version of each image, and once a day Ballast asks GitHub whether a newer Ballast is out.</li>
       </ul>
     </div>
   </section>

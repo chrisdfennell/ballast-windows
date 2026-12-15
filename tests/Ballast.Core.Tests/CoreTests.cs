@@ -66,6 +66,54 @@ public class ParserTests
     }
 }
 
+public class LogsParserTests
+{
+    [Fact]
+    public void ParseLogsKeepsHashEndInsideLog()
+    {
+        // Only the last line ends the output, even with Windows line endings and no newline after it.
+        var lines = AgentOutputParser.ParseLogs("#ballast 1\r\nfirst\r\n#end 5\r\n#ballast 1\r\nlast\r\n#end 4");
+        Assert.Equal(["first", "#end 5", "#ballast 1", "last"], lines.Select(l => l.Text));
+    }
+
+    [Theory]
+    [InlineData("#ballast 1\none\ntwo\n")]          // connection dropped before the terminator
+    [InlineData("#ballast 1\none\n#end 2\n")]       // a line went missing
+    [InlineData("#ballast 1\none\n#end 1\nmore\n")] // terminator not last
+    [InlineData("one\ntwo\n#end 2\n")]              // no header
+    public void ParseLogsRejectsCutOffOutput(string text)
+    {
+        var e = Assert.Throws<AgentParseException>(() => AgentOutputParser.ParseLogs(text));
+        if (text.StartsWith('#')) Assert.Contains("output was cut off", e.Message);
+    }
+
+    [Fact]
+    public void ParseLogsReadsTimestamps()
+    {
+        var lines = AgentOutputParser.ParseLogs(
+            "#ballast 1\n2026-12-15T08:14:22.123456789Z \u001b[32mready\u001b(B\u001b[m\r\nno time here\n\n#end 3\n");
+        Assert.Equal(3, lines.Count);
+        Assert.Equal(new DateTimeOffset(2026, 12, 15, 8, 14, 22, TimeSpan.Zero).AddTicks(1234567), lines[0].Time);
+        Assert.Equal("ready", lines[0].Text);
+        Assert.Null(lines[1].Time);
+        Assert.Equal("no time here", lines[1].Text);
+        Assert.Equal("", lines[2].Text);
+    }
+
+    [Fact]
+    public void ParseLogsAcceptsAnEmptyLog() => Assert.Empty(AgentOutputParser.ParseLogs("#ballast 1\n#end 0\n"));
+
+    [Fact]
+    public async Task DemoLogsAreBelievable()
+    {
+        var lines = await new DemoContainerSource().LogsAsync("plex");
+        Assert.InRange(lines.Count, 30, 60);
+        Assert.All(lines, l => Assert.NotNull(l.Time));
+        var gone = await Assert.ThrowsAsync<BallastException>(() => new DemoContainerSource().LogsAsync("nope"));
+        Assert.StartsWith("no-such-container", gone.Detail);
+    }
+}
+
 public class ServiceUrlTests
 {
     [Fact]
@@ -146,12 +194,25 @@ public class ErrorTests
     [InlineData(127, "sh: /usr/local/bin/ballast-agent: not found", BallastErrorKind.AgentMissing)]
     [InlineData(3, "ballast: docker-not-found", BallastErrorKind.DockerNotFound)]
     [InlineData(4, "ballast: docker-unavailable", BallastErrorKind.DockerUnavailable)]
+    // What an agent from before `logs` says when asked for it.
+    [InlineData(2, "ballast: usage: ballast-agent {list|images|check|version|start|stop|restart <container>}", BallastErrorKind.AgentOutdated)]
     [InlineData(255, "ssh: connect to host 10.0.0.2 port 22: Connection refused", BallastErrorKind.HostUnreachable)]
     public void Classifies(int code, string stderr, BallastErrorKind kind) =>
         Assert.Equal(kind, BallastException.Classify(code, stderr, false).Kind);
 
     [Fact]
     public void TimeoutWins() => Assert.Equal(BallastErrorKind.TimedOut, BallastException.Classify(-1, "", true).Kind);
+
+    [Theory]
+    [InlineData(BallastErrorKind.AgentOutdated)]
+    [InlineData(BallastErrorKind.AgentMissing)]
+    [InlineData(BallastErrorKind.SudoDenied)]
+    public void AgentProblemsPointToSetup(BallastErrorKind kind)
+    {
+        var hint = new BallastException(kind).Hint;
+        Assert.Contains("Set up again", hint);
+        Assert.DoesNotContain("deploy.ps1", hint);
+    }
 
     [Fact]
     public void EveryKindHasHelp()
@@ -312,6 +373,71 @@ public class StoreTests
         await store.RefreshAsync();
         Assert.Equal(BallastErrorKind.NotConfigured, store.LastError?.Kind);
     }
+
+    /// <summary>The demo NAS, except that one container refuses every action.</summary>
+    private sealed class RefusingSource(string refused) : IContainerSource
+    {
+        private readonly DemoContainerSource _demo = new();
+        public Task<AgentListOutput> FetchAsync() => _demo.FetchAsync();
+        public Task<AgentCheck> CheckAsync() => _demo.CheckAsync();
+        public Task<Dictionary<string, ContainerImage>> ImagesAsync() => _demo.ImagesAsync();
+        public Task<IReadOnlyList<LogLine>> LogsAsync(string container) => _demo.LogsAsync(container);
+        public Task PerformAsync(ContainerAction action, string container) =>
+            container == refused ? throw new BallastException(BallastErrorKind.SudoDenied, "no") : _demo.PerformAsync(action, container);
+    }
+
+    // A project batch keeps each container's own failure even when another action resets the shared banner.
+    [Fact]
+    public async Task PerformReturnsItsOwnFailure()
+    {
+        var refusedId = string.Concat(Enumerable.Repeat("c3", 32)); // the demo's immich-postgres
+        var store = new ContainerStore(new AppSettings(), _ => new RefusingSource(refusedId), new NoProbe(), requiresSshConfiguration: false);
+        await store.RefreshAsync();
+        var postgres = store.Containers.First(c => c.Name == "immich-postgres");
+        Assert.Equal(refusedId, postgres.Id);
+        var failed = store.PerformAsync(ContainerAction.Restart, postgres);
+        Assert.Null(await store.PerformAsync(ContainerAction.Restart, store.Containers.First(c => c.Name == "immich-server")));
+        Assert.StartsWith("Restart immich-postgres failed", await failed);
+    }
+
+    /// <summary>Two running containers; stopping either takes both down, as a dependent exits when its database goes.</summary>
+    private sealed class StackSource : IContainerSource
+    {
+        public List<Container> Containers = F.Sample().Where(c => c.State == DockerState.Running).Take(2).ToList();
+        public Task<AgentListOutput> FetchAsync() => Task.FromResult(new AgentListOutput(1, Containers.ToList(), []));
+        public Task<AgentCheck> CheckAsync() => throw new NotSupportedException();
+        public Task<Dictionary<string, ContainerImage>> ImagesAsync() => Task.FromResult(new Dictionary<string, ContainerImage>());
+        public Task<IReadOnlyList<LogLine>> LogsAsync(string container) => Task.FromResult<IReadOnlyList<LogLine>>([]);
+        public Task PerformAsync(ContainerAction action, string container)
+        {
+            Containers = Containers.Select(c => c with { State = DockerState.Exited, ExitCode = c.Id == container ? 137 : 1 }).ToList();
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class RecordingNotifier : IExitNotifier
+    {
+        public readonly List<DowntimeEvent> Posted = [];
+        public void Post(IReadOnlyList<DowntimeEvent> events) => Posted.AddRange(events);
+    }
+
+    // A project's "Stop all": the dependent exits (code 1) during the first container's turn, before its own.
+    [Fact]
+    public async Task BatchStopStampsEveryContainerFirst()
+    {
+        var source = new StackSource();
+        var notifier = new RecordingNotifier();
+        var store = new ContainerStore(new AppSettings { NotifyOnUnexpectedExit = true }, _ => source, new NoProbe(),
+            notifier: notifier, requiresSshConfiguration: false);
+        await store.RefreshAsync();
+        Assert.Equal(2, store.Containers.Count);
+
+        Assert.Empty(await store.PerformAllAsync(ContainerAction.Stop, store.Containers));
+
+        Assert.Empty(notifier.Posted);
+        Assert.Equal(2, store.History.Count(e => e.Kind == DowntimeKind.Exited));
+        Assert.All(store.History, e => Assert.True(e.UserInitiated, $"{e.ContainerName} counted as a crash"));
+    }
 }
 
 /// <summary>Runs the real NAS agent under sh, with a fake docker, the way each NAS would run it.</summary>
@@ -352,6 +478,13 @@ public class AgentScriptTests
             "  ps) case \"$*\" in *format*) cat \"$here/names.txt\" ;; *) cat \"$here/ids.txt\" ;; esac ;;",
             "  inspect) cat \"$here/rows.txt\" ;;",
             "  start|stop|restart) echo \"$2\" ;;",
+            // Flag files: "gone" fails the way docker does for a container removed after the agent resolved it, "empty" prints nothing.
+            "  logs) if [ -f \"$here/gone\" ]; then echo \"Error response from daemon: No such container: $2\" >&2; exit 1; fi",
+            "        [ -f \"$here/empty\" ] && exit 0",
+            // "long": a 5000-byte record with no newline after it; "broken": some log, then docker's error.
+            "        if [ -f \"$here/long\" ]; then printf '2026-12-15T08:00:00Z short\\n'; awk 'BEGIN { while (n++ < 5000) printf \"x\" }'; exit 0; fi",
+            "        if [ -f \"$here/broken\" ]; then printf '2026-12-15T08:00:00Z fine\\n'; echo 'Error response from daemon: disk on fire' >&2; exit 3; fi",
+            "        printf '2026-12-15T08:00:00.000000001Z starting\\n2026-12-15T08:00:01.5Z \\033[32mready\\033[0m\\n2026-12-15T08:00:02Z listening on :8080\\n' ;;",
             "  *) echo \"fake docker: $*\" >&2; exit 1 ;;",
             "esac", ""));
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(dir, "docker"), (UnixFileMode)0b111_101_101);
@@ -383,6 +516,80 @@ public class AgentScriptTests
         var (code, _, stderr) = Run(FakeDocker(), "stop", "../etc");
         Assert.NotEqual(0, code);
         Assert.Contains("ballast:", stderr);
+    }
+
+    [Fact]
+    public void InlineAgentPrintsLogs()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (code, stdout, stderr) = Run(FakeDocker(), "logs", "immich-server");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
+        var lines = AgentOutputParser.ParseLogs(stdout);
+        Assert.Equal(3, lines.Count);
+        Assert.Equal("ready", lines[1].Text);
+        Assert.DoesNotContain(lines, l => l.Text.Contains('\u001b'));
+        Assert.All(lines, l => Assert.NotNull(l.Time));
+    }
+
+    [Fact]
+    public void InlineAgentPrintsAnEmptyLog()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "empty"), "");
+        var (code, stdout, stderr) = Run(dir, "logs", "plex");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
+        Assert.Empty(AgentOutputParser.ParseLogs(stdout));
+    }
+
+    // --tail limits records, not bytes: a huge record is cut to 2000 while it streams, and the count still matches.
+    [Fact]
+    public void InlineAgentCutsAHugeLogLine()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "long"), "");
+        var (code, stdout, stderr) = Run(dir, "logs", "plex");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
+        var lines = AgentOutputParser.ParseLogs(stdout);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("short", lines[0].Text);
+        Assert.Equal(new string('x', 2000), lines[1].Text);
+        Assert.DoesNotContain("#status", stdout);
+    }
+
+    // Docker's own exit status survives the pipe through cut.
+    [Fact]
+    public void InlineAgentKeepsDockersFailure()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "broken"), "");
+        var (code, stdout, stderr) = Run(dir, "logs", "plex");
+        Assert.Equal(7, code);
+        Assert.Contains("ballast: logs-failed: Error response from daemon: disk on fire", stderr);
+        Assert.DoesNotContain("#ballast", stdout);
+    }
+
+    [Fact]
+    public void InlineAgentSaysGoneWhenDockerLosesTheContainer()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "gone"), "");
+        var (code, _, stderr) = Run(dir, "logs", "plex");
+        Assert.Equal(6, code);
+        Assert.Contains("ballast: no-such-container", stderr);
+    }
+
+    [Fact]
+    public void InlineAgentRefusesLogsForUnknownContainer()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (code, stdout, stderr) = Run(FakeDocker(), "logs", "gone-away.1");
+        Assert.NotEqual(0, code);
+        Assert.Contains("ballast: no-such-container", stderr);
+        Assert.DoesNotContain("#ballast", stdout);
     }
 
     [Fact]

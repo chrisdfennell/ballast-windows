@@ -44,8 +44,16 @@ public sealed class AppSettings
     public HashSet<string> HiddenContainers { get; set; } = [];
     public bool NotifyOnUnexpectedExit { get; set; }
     public HashSet<string> MutedContainers { get; set; } = [];
-    /// <summary>The only setting that sends anything off the local network.</summary>
+    /// <summary>One of the two settings that send anything off the local network.</summary>
     public bool ImageUpdateChecksEnabled { get; set; } = true;
+    /// <summary>The other: asks GitHub once a day whether a newer Ballast is out.</summary>
+    public bool CheckForAppUpdates { get; set; } = true;
+    public DateTimeOffset? LastAppUpdateCheck { get; set; }
+    /// <summary>The newest Ballast version already notified about, so each gets one notification.</summary>
+    public string NotifiedAppVersion { get; set; } = "";
+    /// <summary>The latest release GitHub named at the last check, so a restart still shows it without asking again.</summary>
+    public string KnownAppReleaseTag { get; set; } = "";
+    public string KnownAppReleaseUrl { get; set; } = "";
     public bool HasCompletedOnboarding { get; set; }
     public bool StartWithWindows { get; set; }
 

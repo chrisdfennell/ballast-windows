@@ -13,15 +13,23 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     public ContainerStore Store { get; }
 
     private readonly NotifyIcon _tray;
+    private readonly Notifier _notifier;
     private readonly System.Windows.Forms.Timer _poll = new();
     private readonly HotkeyWindow _hotkey = new();
     private readonly Control _ui = new();
     private readonly EventWaitHandle _showSignal;
     private readonly RegistryClient? _registry;
+    private readonly HttpClient? _github;
+    private readonly ToolStripMenuItem _downloadItem = new() { Visible = false };
+    private readonly DateTimeOffset _startedAt = DateTimeOffset.Now;
+    private bool _checkingApp;
+    /// <summary>A Ballast release newer than this one, once GitHub has said so.</summary>
+    public AppRelease? NewerRelease { get; private set; }
     private PopupForm? _popup;
     private SettingsForm? _settingsForm;
     private SetupWizardForm? _setupForm;
     private HistoryForm? _historyForm;
+    private readonly Dictionary<string, LogsForm> _logsForms = [];
     private Icon? _currentIcon;
     private (ServiceStatus? Status, int Problems, bool Busy, int Size) _iconKey = (null, -1, false, 0);
     private bool _quitting;
@@ -42,7 +50,11 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
         IImageRegistry registry;
         if (demo) registry = new DemoImageRegistry();
-        else registry = _registry = new RegistryClient();
+        else
+        {
+            registry = _registry = new RegistryClient();
+            _github = new HttpClient();
+        }
 
         Store = new ContainerStore(
             Settings,
@@ -59,6 +71,8 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
         _tray.BalloonTipClicked += (_, _) => ShowPopup();
         _tray.ContextMenuStrip = BuildTrayMenu();
+        _notifier = new Notifier(_tray, OnNotificationClicked);
+        ApplyKnownRelease();
         UpdateTrayIcon();
 
         _poll.Tick += async (_, _) => await PollAsync();
@@ -96,6 +110,8 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         menu.Items.Add("History…", null, (_, _) => ShowHistory());
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
         menu.Items.Add("Set up…", null, (_, _) => ShowSetup());
+        _downloadItem.Click += (_, _) => OpenNewerRelease();
+        menu.Items.Add(_downloadItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Demo ? "Quit Ballast (demo)" : "Quit Ballast", null, (_, _) => Quit());
         return menu;
@@ -107,6 +123,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     private async Task PollAsync()
     {
+        _ = CheckForAppUpdateAsync();
         if (!Settings.AutoRefreshEnabled && _popup is not { Visible: true }) return;
         if (DateTimeOffset.Now < _nextPoll) return;
         // With the popup open, refresh at least every 10s so what you're looking at is current.
@@ -114,6 +131,64 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         if (_popup is { Visible: true } && interval > TimeSpan.FromSeconds(10)) interval = TimeSpan.FromSeconds(10);
         _nextPoll = DateTimeOffset.Now + interval;
         await Store.RefreshAsync();
+    }
+
+    private static Version RunningVersion => typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0);
+
+    /// <summary>A minute after start at the earliest, then once a day. Never in demo mode.</summary>
+    private async Task CheckForAppUpdateAsync()
+    {
+        if (_github is null || !Settings.CheckForAppUpdates || _checkingApp) return;
+        var now = DateTimeOffset.Now;
+        if (now - _startedAt < TimeSpan.FromSeconds(60)) return;
+        if (Settings.LastAppUpdateCheck is { } last && now - last < TimeSpan.FromHours(24)) return;
+
+        _checkingApp = true;
+        try
+        {
+            var latest = await AppUpdateCheck.FetchLatestAsync(_github, CancellationToken.None);
+            if (_quitting) return;
+            // A failed check waits for the next day too, rather than asking again every second.
+            Settings.LastAppUpdateCheck = now;
+            if (latest is not null)
+            {
+                Settings.KnownAppReleaseTag = latest.Tag;
+                Settings.KnownAppReleaseUrl = latest.PageUrl.AbsoluteUri;
+            }
+            ApplyKnownRelease();
+            if (NewerRelease is { } release && Settings.NotifiedAppVersion != release.Version.ToString(3))
+            {
+                var version = release.Version.ToString(3);
+                Settings.NotifiedAppVersion = version;
+                NotifyRelease(version);
+            }
+            Settings.Save();
+        }
+        catch (Exception e)
+        {
+            Log.Write("Check for a new Ballast", e);
+        }
+        finally
+        {
+            _checkingApp = false;
+        }
+    }
+
+    /// <summary>Shows the saved latest release in the tray menu and popup, if it's newer than this Ballast and the check is on.</summary>
+    private void ApplyKnownRelease()
+    {
+        var known = Demo || !Settings.CheckForAppUpdates ? null : AppUpdateCheck.Create(Settings.KnownAppReleaseTag, Settings.KnownAppReleaseUrl);
+        NewerRelease = known is not null && AppUpdateCheck.IsNewer(RunningVersion, known) ? known : null;
+        _downloadItem.Visible = NewerRelease is not null;
+        if (NewerRelease is not null) _downloadItem.Text = $"Download Ballast {NewerRelease.Version.ToString(3)}…";
+        _popup?.Render();
+    }
+
+    public void OpenNewerRelease()
+    {
+        if (NewerRelease is null) return;
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(NewerRelease.PageUrl.AbsoluteUri) { UseShellExecute = true }); }
+        catch (Exception e) { Log.Write("Open the release page", e); }
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
@@ -135,6 +210,11 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     private void OnStoreChanged()
     {
+        if (_pendingClick is { } click && FirstRefreshDone)
+        {
+            _pendingClick = null;
+            OnNotificationClicked(click);
+        }
         UpdateTrayIcon();
         _popup?.Render();
         _historyForm?.Reload();
@@ -297,11 +377,119 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _historyForm.Activate();
     }
 
+    /// <summary>One log window per container: asking again brings the open one forward.</summary>
+    public void ShowLogs(Container c)
+    {
+        _popup?.Hide();
+        if (_logsForms.TryGetValue(c.Name, out var open) && !open.IsDisposed)
+        {
+            if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+            open.Activate();
+            return;
+        }
+        var name = c.Name;
+        var form = new LogsForm(Theme.Current(), c.DisplayName, () => Store.LogsAsync(name));
+        form.FormClosed += (_, _) => _logsForms.Remove(name);
+        _logsForms[name] = form;
+        form.Show();
+        form.Activate();
+    }
+
+    /// <summary>The NAS's docker path, asked once per session per destination.</summary>
+    private (string Destination, string DockerPath)? _docker;
+    private bool _openingShell;
+
+    /// <summary>
+    /// The user's own interactive ssh into the container, in Windows Terminal when it is there.
+    /// Not an agent call: the agent never runs exec.
+    /// </summary>
+    public async Task OpenShellAsync(Container c)
+    {
+        _popup?.Hide();
+        if (Demo)
+        {
+            MessageBox.Show("Demo mode has no NAS to open a shell on.", "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var destination = Settings.SshDestination.Trim();
+        if (_docker?.Destination != destination)
+        {
+            if (_openingShell) return; // a second click while the first one asks the NAS
+            _openingShell = true;
+            _tray.Text = "Ballast: connecting to open a shell…";
+            try
+            {
+                var (check, error) = await Store.TestConnectionAsync();
+                if (check is null) { ShowShellError(error!); return; }
+                _docker = (destination, check.DockerPath);
+            }
+            finally
+            {
+                _openingShell = false;
+                UpdateTrayIcon(); // the usual tooltip again
+            }
+        }
+        try
+        {
+            var ssh = string.IsNullOrWhiteSpace(Settings.SshExecutable) ? SshContainerSource.DefaultSshExecutable() : Settings.SshExecutable.Trim();
+            var terminal = WindowsTerminal();
+            var (file, args) = ShellCommand.Build(ssh, destination, SshContainerSource.IdentityFiles(), Settings.UseSudo,
+                _docker.Value.DockerPath, c.Name, terminal);
+            // Shell execute, so plain ssh gets a console window of its own; through cmd, so a failure stays readable.
+            var keepOpen = terminal is null ? ShellCommand.KeepOpenCommandLine(file, args) : null;
+            var start = keepOpen is not null
+                ? new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), keepOpen) { UseShellExecute = true }
+                : new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true };
+            if (keepOpen is null) foreach (var a in args) start.ArgumentList.Add(a);
+            System.Diagnostics.Process.Start(start);
+        }
+        catch (BallastException e) { ShowShellError(e); }
+        catch (Exception e)
+        {
+            Log.Write("Open a shell", e);
+            MessageBox.Show($"Couldn't start ssh.\n\nDetails: {e.Message}", "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    // Worded like Settings' Test connection.
+    private static void ShowShellError(BallastException e) =>
+        MessageBox.Show($"{e.Title}.\n{e.Hint}" + (string.IsNullOrWhiteSpace(e.Detail) ? "" : $"\n\nDetails: {e.Detail}"),
+            "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+    private static string? WindowsTerminal()
+    {
+        var wt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
+        return File.Exists(wt) ? wt : null;
+    }
+
+    /// <summary>Projects with a batch running, by NAS and project, so their header menu stays disabled for the whole batch.</summary>
+    private readonly HashSet<string> _busyProjects = [];
+    private string ProjectKey(string project) => $"{Settings.SshDestination.Trim()}\n{project}";
+    public bool IsProjectBusy(string project) => _busyProjects.Contains(ProjectKey(project));
+
+    /// <summary>
+    /// The project's containers shown, one after another through the same per-container action
+    /// (each row shows its own busy state); every failure in one message at the end.
+    /// </summary>
+    public async Task PerformAllAsync(string project, ContainerAction action, IReadOnlyList<Container> containers)
+    {
+        var key = ProjectKey(project);
+        if (!_busyProjects.Add(key)) return;
+        IReadOnlyList<string> failures;
+        try { failures = await Store.PerformAllAsync(action, containers); }
+        finally { _busyProjects.Remove(key); }
+        if (failures.Count == 0) return;
+        // The banner shows one failure; clear it only when it is one of these, which the message lists.
+        if (Store.ActionError is { } shown && failures.Contains(shown)) Store.DismissActionError();
+        MessageBox.Show(string.Join("\n", failures), "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
     /// <summary>Called by the Settings window after saving.</summary>
     public void SettingsChanged()
     {
         ApplyHotkey();
         ApplyStartWithWindows();
+        ApplyKnownRelease();
         _nextPoll = DateTimeOffset.MinValue;
         _iconKey = (null, -1, false, 0);
         _ = Store.RefreshNowAsync();
@@ -336,10 +524,65 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         if (!Settings.NotifyOnUnexpectedExit) return;
         var wanted = events.Where(e => e.IsNotifiable && !Settings.MutedContainers.Contains(e.ContainerName)).ToList();
         if (wanted.Count == 0) return;
+        NotifyStopped(wanted);
+    }
+
+    /// <summary>One container gets Restart and Logs buttons; several get one to open Ballast.</summary>
+    public void NotifyStopped(IReadOnlyList<DowntimeEvent> wanted)
+    {
         var now = DateTimeOffset.Now;
-        var title = wanted.Count == 1 ? $"{wanted[0].ContainerName} stopped" : $"{wanted.Count} containers stopped";
-        var body = wanted.Count == 1 ? wanted[0].NotificationBody(now) : string.Join(", ", wanted.Select(e => e.ContainerName));
-        _tray.ShowBalloonTip(8000, title, Truncate(body, 250), ToolTipIcon.Warning);
+        if (wanted.Count == 1)
+        {
+            var name = wanted[0].ContainerName;
+            _notifier.Show($"{name} stopped", Truncate(wanted[0].NotificationBody(now), 250), ToolTipIcon.Warning,
+                ("Restart", $"restart:{name}"), ("Logs", $"logs:{name}"));
+        }
+        else
+        {
+            _notifier.Show($"{wanted.Count} containers stopped", Truncate(string.Join(", ", wanted.Select(e => e.ContainerName)), 250), ToolTipIcon.Warning,
+                ("Open Ballast", Notifier.OpenArgument));
+        }
+    }
+
+    public void NotifyRelease(string version) =>
+        _notifier.Show($"Ballast {version} is out", "Download it from GitHub, or open Ballast for the link.", ToolTipIcon.Info, ("Download", "update"));
+
+    /// <summary>A click that started Ballast, held until the first refresh has found the containers.</summary>
+    private string? _pendingClick;
+    private bool FirstRefreshDone => Store.LastRefresh is not null || Store.LastError is not null;
+
+    /// <summary>
+    /// A click on a notification or one of its buttons. A container that is gone opens the popup instead,
+    /// and so does Restart on one that is running and healthy again (an old notification).
+    /// </summary>
+    public void OnNotificationClicked(string argument)
+    {
+        if (_quitting) return;
+        if (!FirstRefreshDone) { _pendingClick = argument; return; }
+        var colon = argument.IndexOf(':');
+        var (verb, name) = colon < 0 ? (argument, "") : (argument[..colon], argument[(colon + 1)..]);
+        var container = Store.Containers.FirstOrDefault(c => c.Name == name);
+        switch (verb)
+        {
+            case "restart" when container is not null && !(container.State == DockerState.Running && Store.AssessmentFor(container).Status == ServiceStatus.Healthy):
+                _ = RestartFromNotificationAsync(container);
+                break;
+            case "logs" when container is not null:
+                ShowLogs(container);
+                break;
+            case "update" when NewerRelease is not null:
+                OpenNewerRelease();
+                break;
+            default:
+                ShowPopup();
+                break;
+        }
+    }
+
+    private async Task RestartFromNotificationAsync(Container c)
+    {
+        // A failure shows in the popup's banner, as from the row menu.
+        if (await Store.PerformAsync(ContainerAction.Restart, c) is not null) ShowPopup();
     }
 
     // ---- Shutdown ----
@@ -357,7 +600,9 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _settingsForm?.Dispose();
         _setupForm?.Dispose();
         _historyForm?.Dispose();
+        foreach (var logs in _logsForms.Values.ToList()) logs.Dispose();
         _registry?.Dispose();
+        _github?.Dispose();
         _showSignal.Set();
         ExitThread();
     }

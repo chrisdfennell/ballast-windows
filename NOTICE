@@ -13,6 +13,8 @@ Changes from the original (December 2026):
   OpenMediaVault and plain Linux, and can be piped over SSH with `sh -s`.
 - nas/deploy.ps1 and nas/deploy-key.ps1 are new PowerShell counterparts of
   deploy.sh and deploy-key.sh. The .sh originals are kept unchanged.
+- nas/ballast-agent has a new read-only `logs` subcommand: a container's last
+  log lines, for a container it resolves itself.
 
 This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
@@ -31,6 +33,13 @@ Third-party software included in the Windows build, each under the MIT License:
   Microsoft.Extensions.DependencyInjection.Abstractions (https://dot.net/).
   SSH.NET depends on them.
   Copyright (c) .NET Foundation and Contributors. All rights reserved.
+- Microsoft.Toolkit.Uwp.Notifications, from the Windows Community Toolkit
+  (https://github.com/CommunityToolkit/WindowsCommunityToolkit). Shows the
+  Windows notifications with Restart, Logs and Download buttons.
+  Copyright (c) .NET Foundation and Contributors.
+- C#/WinRT's WinRT.Runtime (https://github.com/microsoft/CsWinRT). The
+  notifications go through it.
+  Copyright (c) Microsoft Corporation.
 
 The MIT License:
 
