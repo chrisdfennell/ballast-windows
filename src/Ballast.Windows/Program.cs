@@ -224,9 +224,20 @@ internal static class SmokeTest
                 app.OnNotificationClicked("logs:plex");
                 if (Open<LogsForm>() is null) throw new InvalidOperationException("Logs from a notification opened no window");
                 Open<LogsForm>()!.Close();
-                app.OnNotificationClicked("restart:no-such-container");
-                if (Open<PopupForm>() is not { Visible: true }) throw new InvalidOperationException("A gone container's notification didn't open the popup");
-                app.OnNotificationClicked("update"); // no newer release in demo mode: the popup again
+                void OpensPopup(string argument)
+                {
+                    Open<PopupForm>()?.Hide();
+                    app.OnNotificationClicked(argument);
+                    if (Open<PopupForm>() is not { Visible: true }) throw new InvalidOperationException($"The notification click \"{argument}\" didn't open the popup");
+                }
+                OpensPopup("restart:no-such-container");
+                OpensPopup("update"); // no newer release in demo mode
+                // Restart through the demo source, as the row menu does: plex is busy at once, then done.
+                var plex = app.Store.Containers.First(c => c.Name == "plex");
+                app.OnNotificationClicked("restart:plex");
+                if (!app.Store.IsBusy(plex)) throw new InvalidOperationException("Restart from a notification didn't start");
+                Wait(() => !app.Store.IsBusy(plex), "plex's restart");
+                if (app.Store.ActionError is { } error) throw new InvalidOperationException($"Restart from a notification failed: {error}");
             }));
             steps.Enqueue(("popup again", () => app.ShowPopup()));
             steps.Enqueue(("quit", () => app.Quit()));
@@ -248,12 +259,15 @@ internal static class SmokeTest
             };
             timer.Start();
             Application.Run(app);
-            Notifier.Cleanup(); // the run's notifications, and the registration they needed for this copy of Ballast.exe
         }
         catch (Exception e)
         {
             failures++;
             Log.Write("Smoke test: start", e);
+        }
+        finally
+        {
+            Notifier.Cleanup(); // the run's notifications, and the registration they needed for this copy of Ballast.exe
         }
         return failures == 0 ? 0 : 1;
     }

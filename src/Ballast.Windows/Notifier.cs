@@ -35,7 +35,8 @@ internal sealed class Notifier
         }
     }
 
-    public void Show(string title, string body, params (string Label, string Argument)[] buttons)
+    /// <param name="icon">Only for the balloon that stands in when Windows won't show notifications.</param>
+    public void Show(string title, string body, ToolTipIcon icon = ToolTipIcon.Info, params (string Label, string Argument)[] buttons)
     {
         if (_toasts)
         {
@@ -53,7 +54,7 @@ internal sealed class Notifier
                 Log.Write("Show a notification", e);
             }
         }
-        _fallback.ShowBalloonTip(8000, title, body, ToolTipIcon.Info);
+        _fallback.ShowBalloonTip(8000, title, body, icon);
     }
 
     /// <summary>For the uninstaller: takes Ballast's notifications, and what Windows keeps to show them, away.</summary>

@@ -521,18 +521,18 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         if (wanted.Count == 1)
         {
             var name = wanted[0].ContainerName;
-            _notifier.Show($"{name} stopped", Truncate(wanted[0].NotificationBody(now), 250),
+            _notifier.Show($"{name} stopped", Truncate(wanted[0].NotificationBody(now), 250), ToolTipIcon.Warning,
                 ("Restart", $"restart:{name}"), ("Logs", $"logs:{name}"));
         }
         else
         {
-            _notifier.Show($"{wanted.Count} containers stopped", Truncate(string.Join(", ", wanted.Select(e => e.ContainerName)), 250),
+            _notifier.Show($"{wanted.Count} containers stopped", Truncate(string.Join(", ", wanted.Select(e => e.ContainerName)), 250), ToolTipIcon.Warning,
                 ("Open Ballast", Notifier.OpenArgument));
         }
     }
 
     public void NotifyRelease(string version) =>
-        _notifier.Show($"Ballast {version} is out", "Download it from GitHub, or open Ballast for the link.", ("Download", "update"));
+        _notifier.Show($"Ballast {version} is out", "Download it from GitHub, or open Ballast for the link.", ToolTipIcon.Info, ("Download", "update"));
 
     /// <summary>A click on a notification or one of its buttons. A container that is gone opens the popup instead.</summary>
     public void OnNotificationClicked(string argument)
