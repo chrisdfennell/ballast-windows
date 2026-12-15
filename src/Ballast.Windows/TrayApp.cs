@@ -299,8 +299,15 @@ internal sealed class TrayApp : ApplicationContext
     private DateTimeOffset _haTried = DateTimeOffset.MinValue;
     private string? _haLoggedFailure;
 
-    /// <summary>The one line the Home Assistant tab shows.</summary>
-    public string HomeAssistantStatus { get; private set; } = "Nothing sent yet.";
+    private string? _haStatus;
+
+    /// <summary>The one line the Home Assistant tab shows: the last try, or why nothing is sent.</summary>
+    public string HomeAssistantStatus
+    {
+        get => _haStatus ?? (Settings.HomeAssistantEnabled && !HomeAssistantBridge.IsValidWebhookUrl(Settings.HomeAssistantWebhookUrl)
+            ? "Not sending: the webhook URL isn't valid" : "Nothing sent yet");
+        private set => _haStatus = value;
+    }
 
     /// <summary>What the webhook gets: every NAS that is set up, as the tray and the popup see it.</summary>
     public string HomeAssistantPayload() => HomeAssistantBridge.BuildPayload(
@@ -320,9 +327,9 @@ internal sealed class TrayApp : ApplicationContext
     public async Task SendHomeAssistantTestAsync(string url)
     {
         if (_homeAssistant is null)
-            HomeAssistantStatus = "Demo mode doesn't send anything. With a real NAS, this sends your containers' state to the webhook now.";
+            HomeAssistantStatus = "Demo mode doesn't send anything; with a real NAS, this sends your containers' state to the webhook now";
         else if (!HomeAssistantBridge.IsValidWebhookUrl(url))
-            HomeAssistantStatus = "Enter the webhook URL first.";
+            HomeAssistantStatus = "Enter the webhook URL first";
         else
         {
             await SendToHomeAssistantAsync(url.Trim(), force: true);
@@ -334,7 +341,13 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>Started and not awaited, so nothing may escape it. One at a time; the network part off the UI thread.</summary>
     private async Task SendToHomeAssistantAsync(string url, bool force)
     {
-        if (_haSending) return;
+        if (_haSending)
+        {
+            if (!force) return;
+            HomeAssistantStatus = "A send is already under way"; // the test button deserves an answer
+            _settingsForm?.ShowHomeAssistantStatus();
+            return;
+        }
         _haSending = true;
         try
         {
@@ -342,10 +355,12 @@ internal sealed class TrayApp : ApplicationContext
             var signature = HomeAssistantBridge.Signature(payload);
             var now = DateTimeOffset.Now;
             if (!force && !HomeAssistantBridge.IsDue(_haSignature, _haSent, signature, now)) return;
-            _haTried = now;
+            if (!force) _haTried = now;
             var client = _homeAssistant!;
             await Task.Run(() => HomeAssistantBridge.SendAsync(client, url, payload));
-            (_haSignature, _haSent, _haLoggedFailure) = (signature, now, null);
+            // A test may go to a URL not saved yet: it doesn't stand in for a send to the saved one.
+            if (!force) (_haSignature, _haSent) = (signature, now);
+            _haLoggedFailure = null;
             HomeAssistantStatus = $"Last sent {now.LocalDateTime:t}";
         }
         catch (Exception e)
@@ -739,6 +754,7 @@ internal sealed class TrayApp : ApplicationContext
         SyncSessions();
         foreach (var s in _sessions) s.NextPoll = DateTimeOffset.MinValue;
         _haSignature = null; // a new URL, or one just turned on, hears from the next refresh
+        if (Settings.HomeAssistantEnabled && !HomeAssistantBridge.IsValidWebhookUrl(Settings.HomeAssistantWebhookUrl)) _haStatus = null; // says why nothing goes
         _iconKey = (null, -1, false, 0);
         _ = RefreshAllNowAsync();
         ShowChanges();

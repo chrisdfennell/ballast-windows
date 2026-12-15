@@ -176,7 +176,7 @@ Ballast can watch several NASes at once. *Settings > Connection > Add a NAS…* 
 
 Ballast can tell [Home Assistant](https://www.home-assistant.io/) how your containers are doing, so you can show it on a dashboard or act on it in an automation. It's **off by default**. When you turn it on, Ballast sends the names of your NASes and containers, their state and health, and how full the disks are, to the webhook URL you give it, and nowhere else.
 
-1. In Home Assistant, add the sensor below to `configuration.yaml` and restart Home Assistant. Replace `ballast-<random>` with a long id of your own; the id is the only thing that protects the webhook, so make it hard to guess.
+1. In Home Assistant, add the sensor below to `configuration.yaml` and restart Home Assistant. If the file already has a `template:` key, add the entry under that one instead of a second `template:`. Replace `ballast-<random>` with a long id of your own; the id is the only thing that protects the webhook, so make it hard to guess.
 2. In Ballast, open *Settings > Home Assistant*, tick *Send my containers' state to Home Assistant*, and enter `http://<your Home Assistant>:8123/api/webhook/ballast-<random>`. Press **Send a test**: the line under it says when it was last sent, or why it failed.
 
 From then on Ballast sends after each refresh that changes something, and every 5 minutes even when nothing has, so Home Assistant can tell when Ballast stops. Demo mode never sends.
@@ -233,7 +233,8 @@ actions:
         {% if trigger.id == 'quiet' -%}
           Ballast hasn't checked in for 15 minutes.
         {%- else -%}
-          {{ states('sensor.ballast_attention') }} need attention:
+          {% set n = states('sensor.ballast_attention') | int(0) -%}
+          {{ n }} {{ 'needs' if n == 1 else 'need' }} attention:
           {{ state_attr('sensor.ballast_attention', 'containers') | join(', ') }}
         {%- endif %}
 mode: single
@@ -261,12 +262,12 @@ What Ballast sends, as JSON with a POST:
 
 ## Privacy
 
-Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`: `settings.json`, with each NAS's connection in its list, and a `history-<id>.json` per NAS. Settings from 1.2 or earlier move into this layout the first time 1.3 starts, with your hidden and muted containers and the history. 1.3 keeps a copy of the old settings as `settings-1.2.json`. Ballast 1.2 can't read 1.3's settings, so to go back to 1.2, rename that file to `settings.json`. The only traffic beyond your network is two checks, each with its own switch under Settings > General:
+Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`: `settings.json`, with each NAS's connection in its list, and a `history-<id>.json` per NAS. Settings from 1.2 or earlier move into this layout the first time 1.3 starts, with your hidden and muted containers and the history. 1.3 keeps a copy of the old settings as `settings-1.2.json`. Ballast 1.2 can't read 1.3's settings, so to go back to 1.2, rename that file to `settings.json`. The only traffic beyond your network is two checks, each with its own switch under Settings > General (plus Home Assistant, if you turn it on and point it outside your network; see below):
 
 - the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest;
 - the new-version check, which asks GitHub (`api.github.com`) once a day for the latest Ballast for Windows release. It sends nothing but the request itself, with Ballast's version in the User-Agent.
 
-[Home Assistant](#home-assistant) is off by default. When you turn it on under *Settings > Home Assistant*, Ballast sends your NASes' and containers' names, their state and how full the disks are to the webhook URL you give it, and only there. That is usually a Home Assistant on your own network; if you give an outside address, such as a Nabu Casa one, it goes to that address.
+[Home Assistant](#home-assistant) is off by default. When you turn it on under *Settings > Home Assistant*, Ballast sends your NASes' and containers' names, their state and how full the disks are to the webhook URL you give it, and only there. That is usually a Home Assistant on your own network; if you give an outside address, such as a Nabu Casa one, it goes to that address. The webhook URL is kept in `settings.json`; its id works like a password for that webhook, since anyone who has it can send to it, so keep the file to yourself.
 
 ## Building
 
