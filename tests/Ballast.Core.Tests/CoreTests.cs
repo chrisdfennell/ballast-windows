@@ -723,18 +723,36 @@ public class AgentScriptTests
     public void InlineAgentPrintsDisk()
     {
         if (OperatingSystem.IsWindows()) return;
-        var (code, stdout, stderr) = Run(FakeDocker(), "disk");
+        var dir = FakeDocker();
+        // A real tmpfs mount among the bind sources too (every Linux has /dev/shm or /run): it must be left out.
+        var tmpfs = File.ReadLines("/proc/mounts").Select(l => l.Split(' '))
+            .FirstOrDefault(f => f.Length > 2 && f[2] == "tmpfs" && !f[1].Contains('\\') && Directory.Exists(f[1]))?[1];
+        Assert.NotNull(tmpfs);
+        File.AppendAllText(Path.Combine(dir, "mounts.txt"), tmpfs + "\n");
+
+        var (code, stdout, stderr) = Run(dir, "disk");
         Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
         var disks = AgentOutputParser.ParseDisk(stdout);
-        // Docker's root dir and the bind mounts all sit on the disk holding the tests: it is there, once.
-        Assert.Contains(disks, d => AppContext.BaseDirectory.StartsWith(d.Mount, StringComparison.Ordinal));
-        Assert.Equal(disks.Count, disks.Select(d => d.Mount).Distinct().Count());
-        Assert.DoesNotContain(disks, d => d.Mount == "/proc");
-        Assert.All(disks, d =>
-        {
-            Assert.True(d.SizeBytes > 0 && d.SizeBytes % 1024 == 0, $"{d.Mount}: size {d.SizeBytes}");
-            Assert.InRange(d.UsedBytes, 0, d.SizeBytes);
-        });
+
+        // Exactly the disks df itself names for the fake's root dir and the test folder, once each, in bytes.
+        var expected = new[] { dir, AppContext.BaseDirectory }.Select(Df)
+            .Where(d => d.Fs is not ("tmpfs" or "devtmpfs" or "overlay"))
+            .DistinctBy(d => d.Mount).OrderBy(d => d.Mount, StringComparer.Ordinal).ToList();
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected.Select(d => (d.Mount, d.Kib * 1024)), disks.OrderBy(d => d.Mount, StringComparer.Ordinal).Select(d => (d.Mount, d.SizeBytes)));
+        Assert.All(disks, d => Assert.InRange(d.UsedBytes, 0, d.SizeBytes));
+        Assert.DoesNotContain(disks, d => d.Mount == tmpfs || d.Mount == "/proc");
+        Assert.Equal("tmpfs", Df(tmpfs!).Fs); // so the line above proves the skip
+    }
+
+    /// <summary>The real df's answer for one path (paths without spaces).</summary>
+    private static (string Fs, long Kib, string Mount) Df(string path)
+    {
+        var psi = new ProcessStartInfo("df", ["-P", "-k", path]) { RedirectStandardOutput = true };
+        using var p = Process.Start(psi)!;
+        var last = p.StandardOutput.ReadToEnd().Trim().Split('\n')[^1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        p.WaitForExit();
+        return (last[0], long.Parse(last[1], System.Globalization.CultureInfo.InvariantCulture), last[^1]);
     }
 
     [Fact]

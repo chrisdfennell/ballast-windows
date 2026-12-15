@@ -236,13 +236,21 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _historyForm?.Reload();
     }
 
+    /// <summary>Started and not awaited, so nothing may escape it.</summary>
     private async Task RefreshExtrasAsync()
     {
-        await FetchStatsAsync();
-        if (!_diskWatch.TryBegin(DateTimeOffset.Now)) return;
-        if (await _quiet.RunAsync(Store.DiskAsync) is not { } disks || _quitting) return;
-        foreach (var full in _diskWatch.Update(disks, DiskThreshold)) NotifyDiskFull(full);
-        _popup?.Render();
+        try
+        {
+            await FetchStatsAsync();
+            if (!_diskWatch.TryBegin(DateTimeOffset.Now)) return;
+            if (await _quiet.RunAsync(Store.DiskAsync) is not { } disks || _quitting) return;
+            foreach (var full in _diskWatch.Update(disks, DiskThreshold)) NotifyDiskFull(full);
+            _popup?.Render();
+        }
+        catch (Exception e)
+        {
+            Log.Write("CPU, memory and disk", e);
+        }
     }
 
     private async Task FetchStatsAsync()
@@ -256,6 +264,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             Stats = stats ?? new Dictionary<string, ContainerStats>(); // none shown rather than old figures
             _popup.Render();
         }
+        catch (Exception e) { Log.Write("CPU and memory", e); } // ShowPopup doesn't await this either
         finally { _fetchingStats = false; }
     }
 

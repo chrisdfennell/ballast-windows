@@ -334,14 +334,16 @@ cmd_disk() {
     records=$(printf '%s\n%s\n' "$root" "$sources" | while IFS= read -r path; do
         # Absolute paths only, so none can read as an option to df.
         case "$path" in /*) [ -e "$path" ] || continue ;; *) continue ;; esac
-        # Filesystem, size and used (KiB), mount point: the mount point is whatever
-        # follows the Capacity column, spaces and all.
+        # Filesystem, size and used in bytes, mount point: the mount point is whatever
+        # follows the Capacity column, spaces and all. KiB become bytes here, in awk's
+        # doubles: shell arithmetic is only 32-bit in some BusyBox builds.
         df -P -k "$path" 2>/dev/null | awk 'NR > 1 {
             for (i = 2; i <= NF; i++) if ($i ~ /%$/) break
             if (i > NF || i < 5) next
+            if ($(i - 3) !~ /^[0-9]+$/ || $(i - 2) !~ /^[0-9]+$/) next
             m = $0
             for (j = 0; j < i; j++) sub(/^[ \t]*[^ \t]+[ \t]+/, "", m)
-            print $1 "\t" $(i - 3) "\t" $(i - 2) "\t" m
+            printf "%s\t%.0f\t%.0f\t%s\n", $1, $(i - 3) * 1024, $(i - 2) * 1024, m
         }'
     done | {
         seen=""
@@ -350,7 +352,7 @@ cmd_disk() {
             case "$size$used" in ''|*[!0-9]*) continue ;; esac
             case "$NL$seen$NL" in *"$NL$mount$NL"*) continue ;; esac
             seen="$seen$NL$mount"
-            printf '"disk"\t%s\t%s\t%s\n' "$(json_string "$mount")" "$((size * 1024))" "$((used * 1024))"
+            printf '"disk"\t%s\t%s\t%s\n' "$(json_string "$mount")" "$size" "$used"
         done
     })
     if [ -n "$records" ]; then
