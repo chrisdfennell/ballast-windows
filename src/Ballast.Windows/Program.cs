@@ -67,7 +67,14 @@ internal static class SmokeTest
         try
         {
             app = new TrayApp(demo: true);
+            // As when a click starts Ballast: it arrives before the first refresh has found any container.
+            app.OnNotificationClicked("logs:plex");
             var steps = new Queue<(string Name, Action Step)>();
+            steps.Enqueue(("notification click at launch", () =>
+            {
+                Wait(() => Open<LogsForm>() is not null, "the logs a click at launch asked for");
+                Open<LogsForm>()!.Close();
+            }));
             void Shot(string name, Func<Form?> form)
             {
                 if (screenshotDir is null) return;
@@ -232,11 +239,13 @@ internal static class SmokeTest
                 }
                 OpensPopup("restart:no-such-container");
                 OpensPopup("update"); // no newer release in demo mode
-                // Restart through the demo source, as the row menu does: plex is busy at once, then done.
-                var plex = app.Store.Containers.First(c => c.Name == "plex");
-                app.OnNotificationClicked("restart:plex");
-                if (!app.Store.IsBusy(plex)) throw new InvalidOperationException("Restart from a notification didn't start");
-                Wait(() => !app.Store.IsBusy(plex), "plex's restart");
+                OpensPopup("restart:plex"); // running and healthy: an old notification restarts nothing
+                // Restart through the demo source, as the row menu does: the container is busy at once, then done.
+                var sick = app.Store.Containers.First(c => c.Name == "homeassistant");
+                if (app.Store.AssessmentFor(sick).Status == ServiceStatus.Healthy) throw new InvalidOperationException("The demo's homeassistant should be degraded");
+                app.OnNotificationClicked("restart:homeassistant");
+                if (!app.Store.IsBusy(sick)) throw new InvalidOperationException("Restart from a notification didn't start");
+                Wait(() => !app.Store.IsBusy(sick), "homeassistant's restart");
                 if (app.Store.ActionError is { } error) throw new InvalidOperationException($"Restart from a notification failed: {error}");
             }));
             steps.Enqueue(("popup again", () => app.ShowPopup()));

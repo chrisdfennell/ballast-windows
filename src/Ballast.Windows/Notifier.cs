@@ -46,7 +46,8 @@ internal sealed class Notifier
                 foreach (var (label, argument) in buttons) builder.AddButton(new ToastButton(label, argument));
                 var content = builder.GetToastContent();
                 content.Launch = OpenArgument;
-                ToastNotificationManagerCompat.CreateToastNotifier().Show(new ToastNotification(content.GetXml()));
+                // A day on, a container's state has moved on; Action Center drops the notification by then.
+                ToastNotificationManagerCompat.CreateToastNotifier().Show(new ToastNotification(content.GetXml()) { ExpirationTime = DateTimeOffset.Now.AddDays(1) });
                 return;
             }
             catch (Exception e)

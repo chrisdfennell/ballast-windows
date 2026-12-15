@@ -210,6 +210,11 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     private void OnStoreChanged()
     {
+        if (_pendingClick is { } click && FirstRefreshDone)
+        {
+            _pendingClick = null;
+            OnNotificationClicked(click);
+        }
         UpdateTrayIcon();
         _popup?.Render();
         _historyForm?.Reload();
@@ -392,6 +397,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     /// <summary>The NAS's docker path, asked once per session per destination.</summary>
     private (string Destination, string DockerPath)? _docker;
+    private bool _openingShell;
 
     /// <summary>
     /// The user's own interactive ssh into the container, in Windows Terminal when it is there.
@@ -408,9 +414,20 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         var destination = Settings.SshDestination.Trim();
         if (_docker?.Destination != destination)
         {
-            var (check, error) = await Store.TestConnectionAsync();
-            if (check is null) { ShowShellError(error!); return; }
-            _docker = (destination, check.DockerPath);
+            if (_openingShell) return; // a second click while the first one asks the NAS
+            _openingShell = true;
+            _tray.Text = "Ballast: connecting to open a shell…";
+            try
+            {
+                var (check, error) = await Store.TestConnectionAsync();
+                if (check is null) { ShowShellError(error!); return; }
+                _docker = (destination, check.DockerPath);
+            }
+            finally
+            {
+                _openingShell = false;
+                UpdateTrayIcon(); // the usual tooltip again
+            }
         }
         try
         {
@@ -458,12 +475,8 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     {
         var key = ProjectKey(project);
         if (!_busyProjects.Add(key)) return;
-        var failures = new List<string>();
-        try
-        {
-            foreach (var c in containers)
-                if (await Store.PerformAsync(action, c) is { } error) failures.Add(error); // null when it worked or was already busy
-        }
+        IReadOnlyList<string> failures;
+        try { failures = await Store.PerformAllAsync(action, containers); }
         finally { _busyProjects.Remove(key); }
         if (failures.Count == 0) return;
         // The banner shows one failure; clear it only when it is one of these, which the message lists.
@@ -534,16 +547,24 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     public void NotifyRelease(string version) =>
         _notifier.Show($"Ballast {version} is out", "Download it from GitHub, or open Ballast for the link.", ToolTipIcon.Info, ("Download", "update"));
 
-    /// <summary>A click on a notification or one of its buttons. A container that is gone opens the popup instead.</summary>
+    /// <summary>A click that started Ballast, held until the first refresh has found the containers.</summary>
+    private string? _pendingClick;
+    private bool FirstRefreshDone => Store.LastRefresh is not null || Store.LastError is not null;
+
+    /// <summary>
+    /// A click on a notification or one of its buttons. A container that is gone opens the popup instead,
+    /// and so does Restart on one that is running and healthy again (an old notification).
+    /// </summary>
     public void OnNotificationClicked(string argument)
     {
         if (_quitting) return;
+        if (!FirstRefreshDone) { _pendingClick = argument; return; }
         var colon = argument.IndexOf(':');
         var (verb, name) = colon < 0 ? (argument, "") : (argument[..colon], argument[(colon + 1)..]);
         var container = Store.Containers.FirstOrDefault(c => c.Name == name);
         switch (verb)
         {
-            case "restart" when container is not null:
+            case "restart" when container is not null && !(container.State == DockerState.Running && Store.AssessmentFor(container).Status == ServiceStatus.Healthy):
                 _ = RestartFromNotificationAsync(container);
                 break;
             case "logs" when container is not null:

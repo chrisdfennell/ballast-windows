@@ -203,9 +203,16 @@ public class ErrorTests
     [Fact]
     public void TimeoutWins() => Assert.Equal(BallastErrorKind.TimedOut, BallastException.Classify(-1, "", true).Kind);
 
-    [Fact]
-    public void OutdatedAgentPointsToSetup() =>
-        Assert.Contains("Set up again", new BallastException(BallastErrorKind.AgentOutdated).Hint);
+    [Theory]
+    [InlineData(BallastErrorKind.AgentOutdated)]
+    [InlineData(BallastErrorKind.AgentMissing)]
+    [InlineData(BallastErrorKind.SudoDenied)]
+    public void AgentProblemsPointToSetup(BallastErrorKind kind)
+    {
+        var hint = new BallastException(kind).Hint;
+        Assert.Contains("Set up again", hint);
+        Assert.DoesNotContain("deploy.ps1", hint);
+    }
 
     [Fact]
     public void EveryKindHasHelp()
@@ -391,6 +398,45 @@ public class StoreTests
         var failed = store.PerformAsync(ContainerAction.Restart, postgres);
         Assert.Null(await store.PerformAsync(ContainerAction.Restart, store.Containers.First(c => c.Name == "immich-server")));
         Assert.StartsWith("Restart immich-postgres failed", await failed);
+    }
+
+    /// <summary>Two running containers; stopping either takes both down, as a dependent exits when its database goes.</summary>
+    private sealed class StackSource : IContainerSource
+    {
+        public List<Container> Containers = F.Sample().Where(c => c.State == DockerState.Running).Take(2).ToList();
+        public Task<AgentListOutput> FetchAsync() => Task.FromResult(new AgentListOutput(1, Containers.ToList(), []));
+        public Task<AgentCheck> CheckAsync() => throw new NotSupportedException();
+        public Task<Dictionary<string, ContainerImage>> ImagesAsync() => Task.FromResult(new Dictionary<string, ContainerImage>());
+        public Task<IReadOnlyList<LogLine>> LogsAsync(string container) => Task.FromResult<IReadOnlyList<LogLine>>([]);
+        public Task PerformAsync(ContainerAction action, string container)
+        {
+            Containers = Containers.Select(c => c with { State = DockerState.Exited, ExitCode = c.Id == container ? 137 : 1 }).ToList();
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class RecordingNotifier : IExitNotifier
+    {
+        public readonly List<DowntimeEvent> Posted = [];
+        public void Post(IReadOnlyList<DowntimeEvent> events) => Posted.AddRange(events);
+    }
+
+    // A project's "Stop all": the dependent exits (code 1) during the first container's turn, before its own.
+    [Fact]
+    public async Task BatchStopStampsEveryContainerFirst()
+    {
+        var source = new StackSource();
+        var notifier = new RecordingNotifier();
+        var store = new ContainerStore(new AppSettings { NotifyOnUnexpectedExit = true }, _ => source, new NoProbe(),
+            notifier: notifier, requiresSshConfiguration: false);
+        await store.RefreshAsync();
+        Assert.Equal(2, store.Containers.Count);
+
+        Assert.Empty(await store.PerformAllAsync(ContainerAction.Stop, store.Containers));
+
+        Assert.Empty(notifier.Posted);
+        Assert.Equal(2, store.History.Count(e => e.Kind == DowntimeKind.Exited));
+        Assert.All(store.History, e => Assert.True(e.UserInitiated, $"{e.ContainerName} counted as a crash"));
     }
 }
 

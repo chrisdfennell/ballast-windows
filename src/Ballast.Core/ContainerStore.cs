@@ -418,6 +418,23 @@ public sealed class ContainerStore
         return error;
     }
 
+    /// <summary>
+    /// One action on several containers in turn, such as a whole project. Before each turn every container not yet
+    /// handled is stamped as the user's own, so a dependent that exits while an earlier one stops is a stop, not a crash.
+    /// Returns each container's own failure.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> PerformAllAsync(ContainerAction action, IReadOnlyList<Container> containers)
+    {
+        var failures = new List<string>();
+        for (var i = 0; i < containers.Count; i++)
+        {
+            var now = DateTimeOffset.Now; // stamped again each turn: a long batch outlasts UserActionWindow
+            foreach (var c in containers.Skip(i)) _recentActions[c.Name] = now;
+            if (await PerformAsync(action, containers[i]) is { } error) failures.Add(error); // null when it worked or was already busy
+        }
+        return failures;
+    }
+
     public void DismissActionError() { ActionError = null; OnChanged(); }
 
     /// <summary>A container's last log lines, by name, so a window follows it across a recreate.</summary>
