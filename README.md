@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/popup.png" alt="The Ballast popup: containers grouped by project, each with its status, ports and update badge" width="360"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup.png" alt="The Ballast popup: containers grouped by project, each with its status, ports and update badge" width="360"></picture>
 </p>
 
 Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), the macOS menu bar app by Bryan Manio. It keeps the original's design: nothing runs on your PC but a tray app, and nothing runs on the NAS but a short POSIX shell script that Docker answers through, reached over your own SSH key. Like the original it is free software under the GNU GPL, version 3 (see `LICENSE`).
@@ -46,19 +46,19 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
     <td align="center" colspan="2"><b>Setting up</b>: pick your NAS, check a few things, sign in once</td>
   </tr>
   <tr>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-2-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-2.png" alt="Setup wizard: pick which NAS you have" width="400"></picture></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-3-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-3.png" alt="Setup wizard: a short checklist of what to turn on on the NAS" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-2-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-2.png" alt="Setup wizard: pick which NAS you have" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-3-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-3.png" alt="Setup wizard: a short checklist of what to turn on on the NAS" width="400"></picture></td>
   </tr>
   <tr>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-6-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-6.png" alt="Setup wizard: each setup step checked off as it finishes" width="400"></picture></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-7-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-7.png" alt="Setup wizard: connected, with the Docker version and the number of containers" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-6-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-6.png" alt="Setup wizard: each setup step checked off as it finishes" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-7-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-7.png" alt="Setup wizard: connected, with the Docker version and the number of containers" width="400"></picture></td>
   </tr>
   <tr>
     <td align="center" colspan="2"><b>Day to day</b>: what happened, and where to change things</td>
   </tr>
   <tr>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/history-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/history.png" alt="History: crashes, restarts, stops and updates per container" width="400"></picture></td>
-    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/settings-1-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/settings-1.png" alt="Settings, Connection tab: the connection status, Run setup again, and the advanced options folded away" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/history-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/history.png" alt="History: crashes, restarts, stops and updates per container" width="400"></picture></td>
+    <td align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/settings-1-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/settings-1.png" alt="Settings, Connection tab: the connection status, Run setup again, and the advanced options folded away" width="400"></picture></td>
   </tr>
 </table>
 
@@ -99,7 +99,7 @@ Demo mode shows ten sample containers with every status (healthy, unhealthy, res
 Run `Ballast.exe`. The first time, the setup wizard opens:
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-4-dark.png"><img src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-4.png" alt="Setup wizard: sign in with the NAS address, user name and password" width="420"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-4-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/setup-4.png" alt="Setup wizard: sign in with the NAS address, user name and password" width="420"></picture>
 </p>
 
 1. **Which NAS?** Pick yours: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster or another Linux server.
