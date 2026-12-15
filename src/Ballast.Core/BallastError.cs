@@ -114,7 +114,7 @@ public sealed class BallastException : Exception
         BallastErrorKind.SshNotFound => "Install the OpenSSH Client (Settings → System → Optional features), or set its path in Settings.",
         BallastErrorKind.TimedOut => "The NAS may be asleep or under heavy load.",
         BallastErrorKind.AgentMissing => "Run nas\\deploy.ps1 again (an OS update can clear /usr/local/bin), or switch the agent mode to \"Send with each call\".",
-        BallastErrorKind.AgentOutdated => "Run nas\\deploy.ps1 again to update the agent on the NAS.",
+        BallastErrorKind.AgentOutdated => "Run Set up again from the tray menu to update the agent on the NAS.",
         BallastErrorKind.SudoDenied => "Re-run nas\\deploy.ps1 to reinstall the sudoers rule, or turn off \"Run with sudo\" if this user can run docker directly.",
         BallastErrorKind.DockerNotFound => "Install Container Manager (Synology) or Container Station (QNAP) on the NAS.",
         BallastErrorKind.DockerUnavailable => "Start Container Manager or Container Station on the NAS.",

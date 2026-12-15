@@ -85,8 +85,9 @@ public static class AgentOutputParser
     }
 
     private static readonly Regex LogTimestamp = new(@"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})) ?", RegexOptions.Compiled);
-    // CSI sequences (colors, cursor moves), OSC sequences (titles, links) and the two-byte ones.
-    private static readonly Regex AnsiEscape = new(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[@-Z\\-_])", RegexOptions.Compiled);
+    // CSI sequences (colors, cursor moves), OSC sequences (titles, links) and the short ones,
+    // charset switches like ESC ( B (what tput sgr0 sends) included.
+    private static readonly Regex AnsiEscape = new(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -/]*[0-~])", RegexOptions.Compiled);
 
     public static Dictionary<string, ContainerImage> ParseImages(string text)
     {

@@ -249,27 +249,28 @@ cmd_lifecycle() {
 # each cut to 2000 characters, with docker's own timestamps. Read-only, and the
 # container is resolved like start/stop, so only a real container reaches
 # docker. A log line can look like anything, `#end 5` included: the client
-# only trusts the terminator on the very last line.
+# only trusts the terminator on the very last line. Held in memory rather than
+# a temp file, since this runs as root and the SSH user can write to /tmp.
 cmd_logs() {
     id=$(resolve_container "$1")
     [ -n "$id" ] || die "no-such-container" 6
 
-    log_file=$(mktemp 2>/dev/null || echo "/tmp/ballast-agent-logs.$$")
-    if ! "$DOCKER" logs --tail 500 --timestamps "$id" >"$log_file" 2>&1; then
-        reason=$(head -1 "$log_file" | tr -d '\r' | cut -c1-200)
-        rm -f "$log_file"
+    if ! output=$("$DOCKER" logs --tail 500 --timestamps "$id" 2>&1); then
+        # Docker's own error is the last line; the log may have streamed before it.
+        reason=$(printf '%s\n' "$output" | tail -1 | tr -d '\r' | cut -c1-200)
         # Removed between being resolved and being read.
         case "$reason" in *"No such container"*) die "no-such-container" 6 ;; esac
         die "logs-failed: ${reason:-unknown error}" 7
     fi
 
-    # cut ends every line with a newline, the last one too, so wc counts them all.
-    cut -c1-2000 "$log_file" >"$log_file.cut"
     echo "#ballast $PROTOCOL_VERSION"
-    cat "$log_file.cut"
-    lines=$(wc -l <"$log_file.cut" | tr -d ' ')
-    rm -f "$log_file" "$log_file.cut"
-    echo "#end $lines"
+    count=0
+    if [ -n "$output" ]; then
+        lines=$(printf '%s\n' "$output" | cut -c1-2000)
+        printf '%s\n' "$lines"
+        count=$(printf '%s\n' "$lines" | wc -l | tr -d ' ')
+    fi
+    echo "#end $count"
 }
 
 cmd_check() {

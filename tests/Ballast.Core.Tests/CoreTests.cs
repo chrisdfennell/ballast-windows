@@ -91,7 +91,7 @@ public class LogsParserTests
     public void ParseLogsReadsTimestamps()
     {
         var lines = AgentOutputParser.ParseLogs(
-            "#ballast 1\n2026-12-15T08:14:22.123456789Z \u001b[32mready\u001b[0m\r\nno time here\n\n#end 3\n");
+            "#ballast 1\n2026-12-15T08:14:22.123456789Z \u001b[32mready\u001b(B\u001b[m\r\nno time here\n\n#end 3\n");
         Assert.Equal(3, lines.Count);
         Assert.Equal(new DateTimeOffset(2026, 12, 15, 8, 14, 22, TimeSpan.Zero).AddTicks(1234567), lines[0].Time);
         Assert.Equal("ready", lines[0].Text);
@@ -194,12 +194,18 @@ public class ErrorTests
     [InlineData(127, "sh: /usr/local/bin/ballast-agent: not found", BallastErrorKind.AgentMissing)]
     [InlineData(3, "ballast: docker-not-found", BallastErrorKind.DockerNotFound)]
     [InlineData(4, "ballast: docker-unavailable", BallastErrorKind.DockerUnavailable)]
+    // What an agent from before `logs` says when asked for it.
+    [InlineData(2, "ballast: usage: ballast-agent {list|images|check|version|start|stop|restart <container>}", BallastErrorKind.AgentOutdated)]
     [InlineData(255, "ssh: connect to host 10.0.0.2 port 22: Connection refused", BallastErrorKind.HostUnreachable)]
     public void Classifies(int code, string stderr, BallastErrorKind kind) =>
         Assert.Equal(kind, BallastException.Classify(code, stderr, false).Kind);
 
     [Fact]
     public void TimeoutWins() => Assert.Equal(BallastErrorKind.TimedOut, BallastException.Classify(-1, "", true).Kind);
+
+    [Fact]
+    public void OutdatedAgentPointsToSetup() =>
+        Assert.Contains("Set up again", new BallastException(BallastErrorKind.AgentOutdated).Hint);
 
     [Fact]
     public void EveryKindHasHelp()
@@ -400,7 +406,10 @@ public class AgentScriptTests
             "  ps) case \"$*\" in *format*) cat \"$here/names.txt\" ;; *) cat \"$here/ids.txt\" ;; esac ;;",
             "  inspect) cat \"$here/rows.txt\" ;;",
             "  start|stop|restart) echo \"$2\" ;;",
-            "  logs) printf '2026-12-15T08:00:00.000000001Z starting\\n2026-12-15T08:00:01.5Z \\033[32mready\\033[0m\\n2026-12-15T08:00:02Z listening on :8080\\n' ;;",
+            // Flag files: "gone" fails the way docker does for a container removed after the agent resolved it, "empty" prints nothing.
+            "  logs) if [ -f \"$here/gone\" ]; then echo \"Error response from daemon: No such container: $2\" >&2; exit 1; fi",
+            "        [ -f \"$here/empty\" ] && exit 0",
+            "        printf '2026-12-15T08:00:00.000000001Z starting\\n2026-12-15T08:00:01.5Z \\033[32mready\\033[0m\\n2026-12-15T08:00:02Z listening on :8080\\n' ;;",
             "  *) echo \"fake docker: $*\" >&2; exit 1 ;;",
             "esac", ""));
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(Path.Combine(dir, "docker"), (UnixFileMode)0b111_101_101);
@@ -445,6 +454,28 @@ public class AgentScriptTests
         Assert.Equal("ready", lines[1].Text);
         Assert.DoesNotContain(lines, l => l.Text.Contains('\u001b'));
         Assert.All(lines, l => Assert.NotNull(l.Time));
+    }
+
+    [Fact]
+    public void InlineAgentPrintsAnEmptyLog()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "empty"), "");
+        var (code, stdout, stderr) = Run(dir, "logs", "plex");
+        Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
+        Assert.Empty(AgentOutputParser.ParseLogs(stdout));
+    }
+
+    [Fact]
+    public void InlineAgentSaysGoneWhenDockerLosesTheContainer()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "gone"), "");
+        var (code, _, stderr) = Run(dir, "logs", "plex");
+        Assert.Equal(6, code);
+        Assert.Contains("ballast: no-such-container", stderr);
     }
 
     [Fact]
