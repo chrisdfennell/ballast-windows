@@ -167,7 +167,10 @@ public sealed class ContainerStore
     public ServiceStatus OverallStatus =>
         !DataIsFresh ? ServiceStatus.Unknown : StatusResolver.Aggregate(VisibleContainers.Where(c => c.State.IsUp()).Select(AssessmentFor));
 
-    public int ProblemCount => VisibleContainers.Count(c => c.State.IsUp() && AssessmentFor(c).Status >= ServiceStatus.Degraded);
+    public int ProblemCount => VisibleContainers.Count(c => NeedsAttention(c, AssessmentFor(c)));
+
+    /// <summary>What the tray's problem count counts: a container meant to be up that isn't healthy.</summary>
+    public static bool NeedsAttention(Container c, StatusAssessment a) => c.State.IsUp() && a.Status >= ServiceStatus.Degraded;
 
     /// <summary>This NAS's part of the tray dot: null before anything is known, and while it isn't set up.</summary>
     public ServiceStatus? TrayStatus =>

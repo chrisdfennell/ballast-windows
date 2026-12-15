@@ -37,6 +37,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 - **A Windows notification when a container crashes**, with **Restart** and **Logs** buttons on it.
 - **Works with most NAS brands**: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster and plain Linux.
 - **More than one NAS** in the same list, a section each, with one tray dot for all of them.
+- **Home Assistant**, if you want it: Ballast can send your containers' state to a webhook, for a sensor and your own automations. Off by default.
 - **A setup wizard** that does the SSH key, the agent and the checks for you. Your NAS password is used once and never saved.
 - **Tells you when a new Ballast is out**: it asks GitHub once a day and puts a download link in the popup and the tray menu.
 
@@ -171,6 +172,85 @@ Ballast can watch several NASes at once. *Settings > Connection > Add a NAS…* 
 - History has a NAS column.
 - *Settings > Connection* lists the NASes. Pick one to give it a *Name*, run setup for it again, or change its *Advanced* fields. *Remove…* takes it off the list after asking: nothing on the NAS changes, and its history file stays in `%APPDATA%\Ballast`.
 
+## Home Assistant
+
+Ballast can tell [Home Assistant](https://www.home-assistant.io/) how your containers are doing, so you can show it on a dashboard or act on it in an automation. It's **off by default**. When you turn it on, Ballast sends the names of your NASes and containers, their state and health, and how full the disks are, to the webhook URL you give it, and nowhere else.
+
+1. In Home Assistant, add the sensor below to `configuration.yaml` and restart Home Assistant. Replace `ballast-<random>` with a long id of your own; the id is the only thing that protects the webhook, so make it hard to guess.
+2. In Ballast, open *Settings > Home Assistant*, tick *Send my containers' state to Home Assistant*, and enter `http://<your Home Assistant>:8123/api/webhook/ballast-<random>`. Press **Send a test**: the line under it says when it was last sent, or why it failed.
+
+From then on Ballast sends after each refresh that changes something, and every 5 minutes even when nothing has, so Home Assistant can tell when Ballast stops. Demo mode never sends.
+
+```yaml
+template:
+  - triggers:
+      - trigger: webhook
+        webhook_id: ballast-<random>
+        allowed_methods:
+          - POST
+        local_only: true
+    sensor:
+      - name: Ballast attention
+        unique_id: ballast_attention
+        icon: mdi:docker
+        state: "{{ trigger.json.nases | sum(attribute='attention') }}"
+        attributes:
+          running: "{{ trigger.json.nases | sum(attribute='running') }}"
+          stopped: "{{ trigger.json.nases | sum(attribute='stopped') }}"
+          unreachable: "{{ trigger.json.nases | rejectattr('reachable') | map(attribute='name') | list }}"
+          containers: >-
+            {% set ns = namespace(names=[]) -%}
+            {% for nas in trigger.json.nases -%}
+              {% for c in nas.containers if c.status == 'attention' -%}
+                {% set ns.names = ns.names + [c.name ~ ' on ' ~ nas.name] -%}
+              {% endfor -%}
+            {% endfor -%}
+            {{ ns.names }}
+          sent_at: "{{ trigger.json.sent_at }}"
+```
+
+`local_only: true` lets only devices on your own network call the webhook. Leave it that way unless Ballast reaches Home Assistant from outside (through Nabu Casa, for example).
+
+That gives you `sensor.ballast_attention`: how many containers need attention across all your NASes. This automation (*Settings > Automations & scenes > Create automation > Edit in YAML*) tells your phone when that goes above zero, and when Ballast has gone quiet for 15 minutes. Use your own notify action in place of `notify.notify`, for example `notify.mobile_app_<your phone>`.
+
+```yaml
+alias: Ballast needs attention
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.ballast_attention
+    above: 0
+    id: attention
+  - trigger: template
+    value_template: >-
+      {% set sent = state_attr('sensor.ballast_attention', 'sent_at') %}
+      {{ sent is not none and now() - as_datetime(sent) > timedelta(minutes=15) }}
+    id: quiet
+actions:
+  - action: notify.notify
+    data:
+      title: Ballast
+      message: >-
+        {% if trigger.id == 'quiet' -%}
+          Ballast hasn't checked in for 15 minutes.
+        {%- else -%}
+          {{ states('sensor.ballast_attention') }} need attention:
+          {{ state_attr('sensor.ballast_attention', 'containers') | join(', ') }}
+        {%- endif %}
+mode: single
+```
+
+What Ballast sends, as JSON with a POST:
+
+```json
+{"source": "ballast", "version": "1.3.0", "sent_at": "2026-12-15T22:31:00-05:00",
+ "nases": [{"name": "nas", "reachable": true, "error": null, "running": 9, "attention": 2, "stopped": 1,
+            "disks": [{"mount": "/share/CACHEDEV1_DATA", "percent": 93}],
+            "containers": [{"name": "plex", "project": "media", "state": "running", "health": "healthy",
+                            "status": "ok", "update_available": false}]}]}
+```
+
+`status` is `ok`, `attention` or `stopped`, by the same rules as the tray dot and the counts in the list; hidden containers aren't sent. A NAS that can't be reached comes with `"reachable": false`, its `error`, and no containers or disks.
+
 ## What's different from the Mac version
 
 - Tray icon and popup window instead of a menu bar item and popover; Windows notifications, with Restart and Logs buttons, instead of macOS notifications; Ctrl+Alt+B instead of ⌥⌘B.
@@ -186,12 +266,14 @@ Ballast stores no passwords: the setup wizard uses your NAS password once and fo
 - the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest;
 - the new-version check, which asks GitHub (`api.github.com`) once a day for the latest Ballast for Windows release. It sends nothing but the request itself, with Ballast's version in the User-Agent.
 
+[Home Assistant](#home-assistant) is off by default. When you turn it on under *Settings > Home Assistant*, Ballast sends your NASes' and containers' names, their state and how full the disks are to the webhook URL you give it, and only there. That is usually a Home Assistant on your own network; if you give an outside address, such as a Nabu Casa one, it goes to that address.
+
 ## Building
 
 Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
 
 1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
-2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, checks its CPU, memory and disk figures, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits; then it starts again with two demo NASes, checks each has its section, and switches the second one off to check that the first one's rows, the tray dot and its notifications stay as they were), builds the installer with Inno Setup, then installs and uninstalls it silently.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, checks its CPU, memory and disk figures, every Settings tab (on the Home Assistant tab, the URL check and the demo's polite refusal to send), History, a logs window and the setup wizard, checks the Home Assistant data against the list's counts and posts it once to a listener on 127.0.0.1, shows each kind of notification, then quits; then it starts again with two demo NASes, checks each has its section, and switches the second one off to check that the first one's rows, the tray dot, its notifications and what Home Assistant would get stay as they were), builds the installer with Inno Setup, then installs and uninstalls it silently.
 3. The exe, the installer and the checksums are kept with each run under *Actions*.
 
 Screenshots are only taken when you start a build by hand (*Actions* > *Build* > *Run workflow*) or push a release tag. That run also saves each window in light and dark mode and puts the pictures on the `screenshots` branch, which the README shows.

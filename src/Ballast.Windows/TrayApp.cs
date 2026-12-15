@@ -56,6 +56,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly EventWaitHandle _showSignal;
     private readonly RegistryClient? _registry;
     private readonly HttpClient? _github;
+    private readonly HttpClient? _homeAssistant; // null in demo mode, which never sends
     private readonly ToolStripMenuItem _downloadItem = new() { Visible = false };
     private readonly DateTimeOffset _startedAt = DateTimeOffset.Now;
     private bool _checkingApp;
@@ -109,6 +110,7 @@ internal sealed class TrayApp : ApplicationContext
         {
             _imageRegistry = _registry = new RegistryClient();
             _github = new HttpClient();
+            _homeAssistant = new HttpClient();
         }
 
         _tray = new NotifyIcon { Text = "Ballast", Visible = true };
@@ -210,7 +212,11 @@ internal sealed class TrayApp : ApplicationContext
     private async Task PollAsync()
     {
         _ = CheckForAppUpdateAsync();
-        if (!Settings.AutoRefreshEnabled && _popup is not { Visible: true }) return;
+        if (!Settings.AutoRefreshEnabled && _popup is not { Visible: true })
+        {
+            _ = HomeAssistantAfterPollAsync(refreshed: false); // the heartbeat goes on
+            return;
+        }
         var now = DateTimeOffset.Now;
         var due = _sessions.Where(s => now >= s.NextPoll).ToList();
         foreach (var s in due)
@@ -221,6 +227,7 @@ internal sealed class TrayApp : ApplicationContext
             s.NextPoll = now + interval;
         }
         await Task.WhenAll(due.Select(s => s.Store.RefreshAsync()));
+        _ = HomeAssistantAfterPollAsync(refreshed: due.Count > 0);
     }
 
     /// <summary>A refresh of every NAS the user asked for.</summary>
@@ -282,6 +289,83 @@ internal sealed class TrayApp : ApplicationContext
         if (NewerRelease is null) return;
         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(NewerRelease.PageUrl.AbsoluteUri) { UseShellExecute = true }); }
         catch (Exception e) { Log.Write("Open the release page", e); }
+    }
+
+    // ---- Home Assistant ----
+
+    private bool _haSending;
+    private string? _haSignature;
+    private DateTimeOffset? _haSent;
+    private DateTimeOffset _haTried = DateTimeOffset.MinValue;
+    private string? _haLoggedFailure;
+
+    /// <summary>The one line the Home Assistant tab shows.</summary>
+    public string HomeAssistantStatus { get; private set; } = "Nothing sent yet.";
+
+    /// <summary>What the webhook gets: every NAS that is set up, as the tray and the popup see it.</summary>
+    public string HomeAssistantPayload() => HomeAssistantBridge.BuildPayload(
+        _sessions.Where(s => s.Profile.IsConfigured).Select(s => NasSnapshot.Of(s.Name, s.Store, _diskWatch.Disks(s.Profile.Id))).ToList(),
+        DateTimeOffset.Now, RunningVersion.ToString(3));
+
+    /// <summary>After a refresh round, and every 5 minutes without one: sent when the state changed or for the heartbeat.</summary>
+    private async Task HomeAssistantAfterPollAsync(bool refreshed)
+    {
+        if (_homeAssistant is null || !Settings.HomeAssistantEnabled || !Settings.IsConfigured) return;
+        if (!HomeAssistantBridge.IsValidWebhookUrl(Settings.HomeAssistantWebhookUrl)) return;
+        if (!refreshed && DateTimeOffset.Now - _haTried < HomeAssistantBridge.Heartbeat) return;
+        await SendToHomeAssistantAsync(Settings.HomeAssistantWebhookUrl.Trim(), force: false);
+    }
+
+    /// <summary>Settings' "Send a test": now, to the URL typed there. Demo mode says why it doesn't.</summary>
+    public async Task SendHomeAssistantTestAsync(string url)
+    {
+        if (_homeAssistant is null)
+            HomeAssistantStatus = "Demo mode doesn't send anything. With a real NAS, this sends your containers' state to the webhook now.";
+        else if (!HomeAssistantBridge.IsValidWebhookUrl(url))
+            HomeAssistantStatus = "Enter the webhook URL first.";
+        else
+        {
+            await SendToHomeAssistantAsync(url.Trim(), force: true);
+            return;
+        }
+        _settingsForm?.ShowHomeAssistantStatus();
+    }
+
+    /// <summary>Started and not awaited, so nothing may escape it. One at a time; the network part off the UI thread.</summary>
+    private async Task SendToHomeAssistantAsync(string url, bool force)
+    {
+        if (_haSending) return;
+        _haSending = true;
+        try
+        {
+            var payload = HomeAssistantPayload(); // the stores are read here, on the UI thread
+            var signature = HomeAssistantBridge.Signature(payload);
+            var now = DateTimeOffset.Now;
+            if (!force && !HomeAssistantBridge.IsDue(_haSignature, _haSent, signature, now)) return;
+            _haTried = now;
+            var client = _homeAssistant!;
+            await Task.Run(() => HomeAssistantBridge.SendAsync(client, url, payload));
+            (_haSignature, _haSent, _haLoggedFailure) = (signature, now, null);
+            HomeAssistantStatus = $"Last sent {now.LocalDateTime:t}";
+        }
+        catch (Exception e)
+        {
+            var reason = e switch
+            {
+                OperationCanceledException => "no answer within 10 seconds",
+                HttpRequestException { StatusCode: { } code } => $"Home Assistant answered {(int)code} ({code})",
+                HttpRequestException { InnerException: { } inner } => inner.Message,
+                _ => e.Message,
+            };
+            HomeAssistantStatus = $"Last try failed: {reason}";
+            if (reason != _haLoggedFailure) Log.Write("Send to Home Assistant", e); // once per reason, not every refresh
+            _haLoggedFailure = reason;
+        }
+        finally
+        {
+            _haSending = false;
+            _settingsForm?.ShowHomeAssistantStatus();
+        }
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
@@ -654,6 +738,7 @@ internal sealed class TrayApp : ApplicationContext
         ApplyKnownRelease();
         SyncSessions();
         foreach (var s in _sessions) s.NextPoll = DateTimeOffset.MinValue;
+        _haSignature = null; // a new URL, or one just turned on, hears from the next refresh
         _iconKey = (null, -1, false, 0);
         _ = RefreshAllNowAsync();
         ShowChanges();
@@ -776,6 +861,7 @@ internal sealed class TrayApp : ApplicationContext
         foreach (var logs in _logsForms.Values.ToList()) logs.Dispose();
         _registry?.Dispose();
         _github?.Dispose();
+        _homeAssistant?.Dispose();
         _showSignal.Set();
         ExitThread();
     }

@@ -1,6 +1,11 @@
 // Ballast for Windows — GPL-3.0.
 // A Windows port of Ballast (https://github.com/bryanmanio/ballast) by Bryan Manio.
 
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+
 namespace Ballast.Windows;
 
 internal static class Program
@@ -54,7 +59,8 @@ internal static class Program
 /// Used by the build: starts the app on sample data, opens each window, then quits; then again with two demo NASes.
 /// With --screenshots DIR it also saves a PNG of each window there.
 /// The exit code is 0 when nothing threw, 1 otherwise. It touches no NAS, and no registry but the notification registration it removes at the end:
-/// setup runs on the demo's pretend NAS, and the one real connection is to a closed port on this PC.
+/// setup runs on the demo's pretend NAS, and the only real connections are to a closed port on this PC and to its own
+/// listener on 127.0.0.1, which takes the one Home Assistant post.
 /// </summary>
 internal static class SmokeTest
 {
@@ -147,7 +153,38 @@ internal static class SmokeTest
             steps.Enqueue(($"settings tab {tab}", () => SelectTab(Open<SettingsForm>(), tab)));
             Shot($"settings-{tab + 1}", () => TabCount(Open<SettingsForm>()) > tab ? Open<SettingsForm>() : null);
         }
-        steps.Enqueue(("close settings", () => Open<SettingsForm>()?.Close()));
+        steps.Enqueue(("settings: Home Assistant", () =>
+        {
+            var form = Open<SettingsForm>() ?? throw new InvalidOperationException("Settings closed");
+            SelectTab(form, "Home Assistant");
+            form.HomeAssistantUrlBox.Text = "http://homeassistant.local:8123/api/states";
+            if (form.HomeAssistantUrlError.Length == 0) throw new InvalidOperationException("No message for a URL that isn't a webhook");
+            form.HomeAssistantUrlBox.Text = "http://homeassistant.local:8123/api/webhook/ballast-demo";
+            if (form.HomeAssistantUrlError.Length > 0) throw new InvalidOperationException($"A webhook URL got \"{form.HomeAssistantUrlError}\"");
+            app.SendHomeAssistantTestAsync(form.HomeAssistantUrlBox.Text).GetAwaiter().GetResult(); // demo mode: answers at once
+            if (!form.HomeAssistantStatusText.StartsWith("Demo mode doesn't send", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Send a test in demo mode said \"{form.HomeAssistantStatusText}\"");
+        }));
+        Shot("settings-home-assistant", () => Open<SettingsForm>());
+        steps.Enqueue(("close settings", () => Open<SettingsForm>()?.Close())); // closed, not saved: the demo keeps no URL
+        steps.Enqueue(("Home Assistant payload", () =>
+        {
+            Wait(() => app.FullDisks(nas).Count > 0, "the demo's disk reading");
+            var payload = app.HomeAssistantPayload();
+            var n = JsonDocument.Parse(payload).RootElement.GetProperty("nases").EnumerateArray().Single();
+            var counts = (n.GetProperty("running").GetInt32(), n.GetProperty("attention").GetInt32(), n.GetProperty("stopped").GetInt32());
+            var store = nas.Store;
+            if (counts != (store.ActiveContainers.Count, store.ProblemCount, store.StoppedContainers.Count) || counts.Item2 == 0)
+                throw new InvalidOperationException($"The payload counts {counts} aren't the tray's");
+            if (n.GetProperty("containers").GetArrayLength() != store.VisibleContainers.Count()) throw new InvalidOperationException("The payload's containers aren't the list's");
+            if (!n.GetProperty("disks").EnumerateArray().Any(d => d.GetProperty("mount").GetString() == "/share/CACHEDEV1_DATA" && d.GetProperty("percent").GetInt32() == 93))
+                throw new InvalidOperationException("The payload lacks the demo's 93% disk");
+            // Demo mode never sends, so the send path is proved here: one POST to a listener on this PC.
+            var (head, body) = PostToLocalListener(payload);
+            if (!head.StartsWith("POST /api/webhook/ballast-smoke HTTP/1.1\r\n", StringComparison.Ordinal)
+                || !head.Contains("Content-Type: application/json", StringComparison.OrdinalIgnoreCase) || body != payload)
+                throw new InvalidOperationException($"The webhook got \"{head}\" with {body.Length} characters");
+        }));
         steps.Enqueue(("history", () => app.ShowHistory()));
         Shot("history", () => Open<HistoryForm>());
 
@@ -380,6 +417,15 @@ internal static class SmokeTest
             app.OnNotificationClicked(NotificationArgument.Format("logs", first.Profile.Id, "plex"));
             if (Open<LogsForm>() is not { } logs || logs.Text != $"Logs for plex on {first.Name}") throw new InvalidOperationException("Logs from the first NAS's notification");
             logs.Close();
+            // Home Assistant hears the same: backup-nas unreachable with its error and nothing else, the first as it is.
+            var nases = JsonDocument.Parse(app.HomeAssistantPayload()).RootElement.GetProperty("nases").EnumerateArray().ToList();
+            var down = nases.Single(n => n.GetProperty("name").GetString() == "backup-nas");
+            var up = nases.Single(n => n.GetProperty("name").GetString() == first.Name);
+            if (down.GetProperty("reachable").GetBoolean() || down.GetProperty("error").ValueKind != JsonValueKind.String
+                || down.GetProperty("containers").GetArrayLength() != 0 || down.GetProperty("disks").GetArrayLength() != 0)
+                throw new InvalidOperationException($"The payload's backup-nas: {down}");
+            if (!up.GetProperty("reachable").GetBoolean() || up.GetProperty("attention").GetInt32() != first.Store.ProblemCount)
+                throw new InvalidOperationException($"The payload's {first.Name}: {up}");
         }));
         // The first demo NAS has problems of its own, which would hide a gray dot: the healthy one must stay green.
         steps.Enqueue(("two NASes: the first one unreachable", () =>
@@ -443,6 +489,54 @@ internal static class SmokeTest
             yield return c;
             foreach (var d in All(c)) yield return d;
         }
+    }
+
+    /// <summary>
+    /// Accepts one HTTP request on a free port of 127.0.0.1, answers 200, and returns its head and body:
+    /// the request HomeAssistantBridge.SendAsync makes for this payload.
+    /// </summary>
+    private static (string Head, string Body) PostToLocalListener(string payload)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var received = Task.Run(async () =>
+            {
+                using var client = await listener.AcceptTcpClientAsync();
+                using var stream = client.GetStream();
+                var bytes = new List<byte>();
+                var chunk = new byte[8192];
+                while (true)
+                {
+                    var n = await stream.ReadAsync(chunk);
+                    if (n == 0) break;
+                    bytes.AddRange(chunk.Take(n));
+                    var text = Encoding.ASCII.GetString(bytes.ToArray());
+                    var end = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    var length = System.Text.RegularExpressions.Regex.Match(text, @"Content-Length: (\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    if (end >= 0 && length.Success && bytes.Count >= end + 4 + int.Parse(length.Groups[1].Value)) break;
+                }
+                await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+                var all = bytes.ToArray();
+                var split = Encoding.ASCII.GetString(all).IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                return (Encoding.ASCII.GetString(all, 0, split + 2), Encoding.UTF8.GetString(all, split + 4, all.Length - split - 4));
+            });
+            using var http = new HttpClient();
+            Task.Run(() => HomeAssistantBridge.SendAsync(http, $"http://127.0.0.1:{port}/api/webhook/ballast-smoke", payload)).GetAwaiter().GetResult();
+            return received.Wait(TimeSpan.FromSeconds(10)) ? received.Result : throw new TimeoutException("The local webhook got nothing");
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    private static void SelectTab(Form? f, string text)
+    {
+        var tabs = f is null ? null : All(f).OfType<TabControl>().FirstOrDefault();
+        tabs!.SelectedTab = tabs.TabPages.Cast<TabPage>().FirstOrDefault(p => p.Text == text) ?? throw new InvalidOperationException($"No {text} tab");
     }
 
     private static int TabCount(Form? f) => f is null ? 0 : All(f).OfType<TabControl>().FirstOrDefault()?.TabCount ?? 0;

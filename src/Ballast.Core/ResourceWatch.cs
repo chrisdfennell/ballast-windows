@@ -50,8 +50,10 @@ public sealed class DiskWatch
     }
 
     /// <summary>The filesystems at or over the threshold in the NAS's last reading, for the popup's banner.</summary>
-    public IReadOnlyList<DiskUsage> Full(string nasId, int thresholdPercent) =>
-        _byNas.TryGetValue(nasId, out var s) ? s.Disks.Where(d => d.Fraction * 100 >= thresholdPercent).ToList() : [];
+    public IReadOnlyList<DiskUsage> Full(string nasId, int thresholdPercent) => Disks(nasId).Where(d => d.Fraction * 100 >= thresholdPercent).ToList();
+
+    /// <summary>Every filesystem in the NAS's last reading; none before the first.</summary>
+    public IReadOnlyList<DiskUsage> Disks(string nasId) => _byNas.TryGetValue(nasId, out var s) ? s.Disks : [];
 
     /// <summary>Drops what is known about a NAS, for one set up again (it may be another box now) or removed.</summary>
     public void Forget(string nasId) => _byNas.Remove(nasId);

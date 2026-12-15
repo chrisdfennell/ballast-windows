@@ -44,6 +44,9 @@ public sealed class AppSettings
     public string KnownAppReleaseUrl { get; set; } = "";
     /// <summary>A NAS filesystem this full, in percent, gets a banner and a notification.</summary>
     public int DiskWarningPercent { get; set; } = 90;
+    /// <summary>Off by default. When on, the containers' state goes to this webhook and nowhere else.</summary>
+    public bool HomeAssistantEnabled { get; set; }
+    public string HomeAssistantWebhookUrl { get; set; } = "";
     public bool HasCompletedOnboarding { get; set; }
     public bool StartWithWindows { get; set; }
 

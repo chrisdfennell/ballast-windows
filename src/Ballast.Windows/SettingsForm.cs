@@ -40,11 +40,21 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _appUpdates = new() { Text = "Check for new versions of Ballast (asks GitHub once a day)", AutoSize = true };
     private readonly CheckBox _startup = new() { Text = "Start Ballast when I sign in to Windows", AutoSize = true };
 
+    private readonly CheckBox _haEnabled = new() { Text = "Send my containers' state to Home Assistant", AutoSize = true };
+    private readonly TextBox _haUrl = new() { PlaceholderText = "http://homeassistant.local:8123/api/webhook/…" };
+    private readonly Label _haUrlError = new() { AutoSize = true, MaximumSize = new Size(420, 0), ForeColor = Color.FromArgb(0xb0, 0x2a, 0x20), Visible = false, Margin = new Padding(3, 0, 3, 6) };
+    private readonly Label _haStatus = new() { AutoSize = true, MaximumSize = new Size(460, 0), UseMnemonic = false, Margin = new Padding(3, 6, 3, 3) };
+
     private readonly ListBox _hidden = new() { Height = 120, IntegralHeight = false };
     private readonly List<(NasSession Nas, string Name)> _hiddenEntries = [];
 
     /// <summary>The NASes listed on the Connection tab, for the smoke test.</summary>
     internal IReadOnlyList<string> NasNames => _nasList.Items.Cast<string>().ToList();
+
+    /// <summary>The Home Assistant tab's URL box, its inline message (empty when none) and its status line, for the smoke test.</summary>
+    internal TextBox HomeAssistantUrlBox => _haUrl;
+    internal string HomeAssistantUrlError => _haUrlError.Visible ? _haUrlError.Text : "";
+    internal string HomeAssistantStatusText => _haStatus.Text;
 
     public SettingsForm(TrayApp app)
     {
@@ -66,6 +76,7 @@ internal sealed class SettingsForm : Form
         tabs.TabPages.Add(ConnectionPage());
         tabs.TabPages.Add(GeneralPage());
         tabs.TabPages.Add(HiddenPage());
+        tabs.TabPages.Add(HomeAssistantPage());
         tabs.TabPages.Add(AboutPage());
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Padding = new Padding(8) };
@@ -274,6 +285,55 @@ internal sealed class SettingsForm : Form
         return page;
     }
 
+    private TabPage HomeAssistantPage()
+    {
+        var page = new TabPage("Home Assistant");
+        var grid = Grid();
+        Row(grid, null, _haEnabled);
+        Row(grid, "Webhook URL", _haUrl, "The address of a webhook trigger in Home Assistant. The README shows how to set one up.");
+        var r = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(_haUrlError, 1, r);
+        _haUrl.TextChanged += (_, _) => CheckWebhookUrl();
+        _haEnabled.CheckedChanged += (_, _) => CheckWebhookUrl();
+
+        var test = new Button { Text = "Send a test", AutoSize = true };
+        test.Click += async (_, _) =>
+        {
+            test.Enabled = false;
+            await _app.SendHomeAssistantTestAsync(_haUrl.Text);
+            if (!IsDisposed) test.Enabled = true;
+        };
+        var testRow = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        testRow.Controls.AddRange([test, _haStatus]);
+        Row(grid, null, testRow);
+        Row(grid, null, new Label
+        {
+            Text = "When this is on, Ballast sends the names of your NASes and containers, their state and health, and how full " +
+                   "the disks are to this URL: when something changes, and every 5 minutes so Home Assistant can tell if Ballast stops. " +
+                   "It goes to this URL and nowhere else.",
+            AutoSize = true, MaximumSize = new Size(460, 0), ForeColor = SystemColors.GrayText, Margin = new Padding(3, 12, 3, 3),
+        });
+        page.Controls.Add(grid);
+        return page;
+    }
+
+    /// <summary>Says inline what's wrong with the webhook URL, as it is typed.</summary>
+    private void CheckWebhookUrl()
+    {
+        var url = _haUrl.Text.Trim();
+        _haUrlError.Text = url.Length == 0
+            ? "Enter the webhook URL, or nothing is sent."
+            : "That isn't a Home Assistant webhook URL. It looks like http://homeassistant.local:8123/api/webhook/<id>, with no user name or password in it.";
+        _haUrlError.Visible = url.Length == 0 ? _haEnabled.Checked : !HomeAssistantBridge.IsValidWebhookUrl(url);
+    }
+
+    /// <summary>Called by the app after each try, and by the test button.</summary>
+    internal void ShowHomeAssistantStatus()
+    {
+        if (!IsDisposed) _haStatus.Text = _app.HomeAssistantStatus;
+    }
+
     private static TabPage AboutPage()
     {
         var page = new TabPage("About");
@@ -288,7 +348,8 @@ internal sealed class SettingsForm : Form
                    "See LICENSE in the app folder. There is no warranty.\n\n" +
                    "Ballast reads your containers over SSH with your own key. It stores no passwords. " +
                    "The only things it sends beyond your network are the image-update check and the daily check for a new " +
-                   "version of Ballast on GitHub. You can turn off either under General.",
+                   "version of Ballast on GitHub. You can turn off either under General. If you turn on Home Assistant, " +
+                   "your containers' state also goes to the webhook URL you give there, and nowhere else.",
         };
         var url = "https://github.com/bryanmanio/ballast";
         var start = text.Text.IndexOf(url, StringComparison.Ordinal);
@@ -320,6 +381,10 @@ internal sealed class SettingsForm : Form
         _appUpdates.Enabled = !_app.Demo;
         _startup.Checked = s.StartWithWindows;
         _startup.Enabled = !_app.Demo;
+        _haEnabled.Checked = s.HomeAssistantEnabled;
+        _haUrl.Text = s.HomeAssistantWebhookUrl;
+        CheckWebhookUrl();
+        ShowHomeAssistantStatus();
         LoadHidden();
     }
 
@@ -484,6 +549,8 @@ internal sealed class SettingsForm : Form
         s.ImageUpdateChecksEnabled = _updates.Checked;
         s.CheckForAppUpdates = _appUpdates.Checked;
         s.StartWithWindows = _startup.Checked;
+        s.HomeAssistantEnabled = _haEnabled.Checked;
+        s.HomeAssistantWebhookUrl = _haUrl.Text.Trim();
         if (s.IsConfigured) s.HasCompletedOnboarding = true;
         s.Save();
         _app.SettingsChanged();
