@@ -5,13 +5,41 @@ using Microsoft.Win32;
 
 namespace Ballast.Windows;
 
+/// <summary>One NAS while Ballast runs: its store, and what the app keeps about it besides.</summary>
+internal sealed class NasSession(NasProfile profile)
+{
+    public NasProfile Profile { get; } = profile;
+    public ContainerStore Store { get; set; } = null!;
+    public string Name => Profile.DisplayName;
+    /// <summary>CPU and memory by container id, read only while the popup is open.</summary>
+    public IReadOnlyDictionary<string, ContainerStats> Stats { get; set; } = new Dictionary<string, ContainerStats>();
+    public DateTimeOffset NextPoll { get; set; } = DateTimeOffset.MinValue;
+    public DateTimeOffset? ExtrasAfter { get; set; }
+    public bool FetchingStats { get; set; }
+    /// <summary>The NAS's docker path, asked once per session per destination.</summary>
+    public (string Destination, string DockerPath)? Docker { get; set; }
+    public bool OpeningShell { get; set; }
+    /// <summary>Projects with a batch running, so their header menu stays disabled for the whole batch.</summary>
+    public HashSet<string> BusyProjects { get; } = [];
+}
+
 /// <summary>The tray icon, the refresh loop and the windows hanging off them.</summary>
-internal sealed class TrayApp : ApplicationContext, IExitNotifier
+internal sealed class TrayApp : ApplicationContext
 {
     public bool Demo { get; }
     public AppSettings Settings { get; }
-    public ContainerStore Store { get; }
+    /// <summary>A session per NAS, in the settings' order. Never empty: a blank one stands in before the first setup.</summary>
+    public IReadOnlyList<NasSession> Sessions => _sessions;
+    /// <summary>With more than one NAS, the popup has a section per NAS and texts say which NAS they mean.</summary>
+    public bool SeveralNases => _sessions.Count > 1;
+    /// <summary>The second demo NAS of <c>--demo --two</c>, which the smoke test switches off.</summary>
+    public DemoContainerSource? DemoBackup { get; }
+    public const string DemoBackupId = "demobackupnas";
 
+    private readonly List<NasSession> _sessions = [];
+    private NasProfile? _blank; // stands in while there is no NAS yet; never saved
+    private readonly string _dir;
+    private readonly IImageRegistry _imageRegistry;
     private readonly NotifyIcon _tray;
     private readonly Notifier _notifier;
     private readonly System.Windows.Forms.Timer _poll = new();
@@ -40,49 +68,47 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     private readonly DiskWatch _diskWatch = new();
     // An agent from before 1.3 answers stats and disk with usage: logged once, never a banner.
     private readonly QuietFetch _quiet = new(e => Log.Write("CPU, memory and disk", e));
-    private DateTimeOffset? _extrasAfter;
-    private bool _fetchingStats;
-    /// <summary>CPU and memory by container id, read only while the popup is open.</summary>
-    public IReadOnlyDictionary<string, ContainerStats> Stats { get; private set; } = new Dictionary<string, ContainerStats>();
-    /// <summary>NAS filesystems at or over the warning threshold, from the last disk check.</summary>
-    public IReadOnlyList<DiskUsage> FullDisks => _diskWatch.Full(Settings.Primary.Id, DiskThreshold);
     private int DiskThreshold => Math.Clamp(Settings.DiskWarningPercent, 50, 99);
 
-    public TrayApp(bool demo)
+    /// <summary>The tray dot as last drawn, for the smoke test.</summary>
+    public ServiceStatus? TrayStatus => _iconKey.Status;
+    public int TrayProblems => _iconKey.Problems;
+    public string TrayText => _tray.Text;
+    public (string Title, string[] Arguments) LastNotification => _notifier.Last;
+
+    public TrayApp(bool demo, bool twoNases = false)
     {
         Demo = demo;
         _ = _ui.Handle; // a hidden window to marshal background signals onto the UI thread
 
-        var dir = AppSettings.DefaultDirectory(demo);
+        _dir = AppSettings.DefaultDirectory(demo);
         AppSettings.ReportError = Log.Write;
-        Settings = AppSettings.Load(Path.Combine(dir, "settings.json"));
-        // The demo's containers need no connection, but its links and its first setup run want an address to show.
-        if (demo && !Settings.IsConfigured) Settings.Primary.SshDestination = "demo@nas.local";
-
-        IImageRegistry registry;
-        if (demo) registry = new DemoImageRegistry();
+        Settings = AppSettings.Load(Path.Combine(_dir, "settings.json"));
+        if (demo)
+        {
+            // The demo's containers need no connection, but its links and its first setup run want an address to show.
+            if (!Settings.IsConfigured) Settings.Nases = [new NasProfile { SshDestination = "demo@nas.local" }];
+            // --two's second NAS is for that run only: a later --demo has one again.
+            Settings.Nases.RemoveAll(n => n.Id == DemoBackupId);
+            if (twoNases)
+            {
+                Settings.Nases.Add(new NasProfile { Id = DemoBackupId, Name = "backup-nas", SshDestination = "demo@backup-nas", NasType = NasType.Synology });
+                DemoBackup = DemoContainerSource.Backup();
+            }
+            _imageRegistry = new DemoImageRegistry();
+        }
         else
         {
-            registry = _registry = new RegistryClient();
+            _imageRegistry = _registry = new RegistryClient();
             _github = new HttpClient();
         }
-
-        Store = new ContainerStore(
-            Settings,
-            demo ? _ => new DemoContainerSource() : ContainerStore.SshSourceFor,
-            historyStore: demo
-                ? new InMemoryDowntimeHistoryStore(DemoHistory.Events(DateTimeOffset.Now))
-                : new FileDowntimeHistoryStore(Path.Combine(dir, Settings.Primary.HistoryFileName)),
-            notifier: this,
-            registry: registry,
-            requiresSshConfiguration: !demo);
-        Store.Changed += (_, _) => OnStoreChanged();
 
         _tray = new NotifyIcon { Text = "Ballast", Visible = true };
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
         _tray.BalloonTipClicked += (_, _) => ShowPopup();
         _tray.ContextMenuStrip = BuildTrayMenu();
         _notifier = new Notifier(_tray, OnNotificationClicked);
+        SyncSessions();
         ApplyKnownRelease();
         UpdateTrayIcon();
 
@@ -104,19 +130,61 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
                 if (_quitting) return;
                 try { _ui.BeginInvoke(ShowPopup); } catch { return; }
             }
-        }) { IsBackground = true, Name = "Ballast show signal" };
+        })
+        { IsBackground = true, Name = "Ballast show signal" };
         waiter.Start();
 
-        _ = Store.RefreshAsync();
         if (!Settings.IsConfigured || !Settings.HasCompletedOnboarding)
-            _ui.BeginInvoke(ShowSetup);
+            _ui.BeginInvoke(() => ShowSetup());
+    }
+
+    /// <summary>
+    /// A session per NAS in the settings, in their order, each started with a refresh. Sessions of NASes
+    /// that are gone stop, with their disk state and their log windows.
+    /// </summary>
+    private void SyncSessions()
+    {
+        if (Settings.Nases.Count > 0) _blank = null;
+        List<NasProfile> profiles = Settings.Nases.Count > 0 ? Settings.Nases : [_blank ??= new NasProfile()];
+        var old = _sessions.ToDictionary(s => s.Profile); // by reference: the store holds that object
+        _sessions.Clear();
+        foreach (var p in profiles) _sessions.Add(old.Remove(p, out var kept) ? kept : NewSession(p));
+        foreach (var gone in old.Values)
+        {
+            _diskWatch.Forget(gone.Profile.Id);
+            foreach (var (_, form) in _logsForms.Where(l => l.Key.StartsWith(gone.Profile.Key(""), StringComparison.Ordinal)).ToList()) form.Close();
+        }
+    }
+
+    private NasSession NewSession(NasProfile profile)
+    {
+        var session = new NasSession(profile);
+        session.Store = new ContainerStore(
+            Settings,
+            Demo ? p => p.Id == DemoBackupId && DemoBackup is not null ? DemoBackup : new DemoContainerSource() : ContainerStore.SshSourceFor,
+            historyStore: Demo
+                ? new InMemoryDowntimeHistoryStore(profile.Id == DemoBackupId ? DemoHistory.Backup(DateTimeOffset.Now) : DemoHistory.Events(DateTimeOffset.Now))
+                : new FileDowntimeHistoryStore(Path.Combine(_dir, profile.HistoryFileName)),
+            notifier: new ExitRelay(events => Post(session, events)),
+            registry: _imageRegistry,
+            requiresSshConfiguration: !Demo,
+            profile: profile);
+        session.Store.Changed += (_, _) => OnStoreChanged(session);
+        _ = session.Store.RefreshAsync();
+        return session;
+    }
+
+    /// <summary>Hands a store's notifications to the app with the NAS they came from.</summary>
+    private sealed class ExitRelay(Action<IReadOnlyList<DowntimeEvent>> post) : IExitNotifier
+    {
+        public void Post(IReadOnlyList<DowntimeEvent> events) => post(events);
     }
 
     private ContextMenuStrip BuildTrayMenu()
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Ballast", null, (_, _) => ShowPopup()).Font = new Font(menu.Font, FontStyle.Bold);
-        menu.Items.Add("Refresh now", null, async (_, _) => await Store.RefreshNowAsync());
+        menu.Items.Add("Refresh now", null, async (_, _) => await RefreshAllNowAsync());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("History…", null, (_, _) => ShowHistory());
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
@@ -130,19 +198,25 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     // ---- Refresh loop ----
 
-    private DateTimeOffset _nextPoll = DateTimeOffset.MinValue;
-
+    /// <summary>Each NAS on its own clock, so one that doesn't answer backs off alone.</summary>
     private async Task PollAsync()
     {
         _ = CheckForAppUpdateAsync();
         if (!Settings.AutoRefreshEnabled && _popup is not { Visible: true }) return;
-        if (DateTimeOffset.Now < _nextPoll) return;
-        // With the popup open, refresh at least every 10s so what you're looking at is current.
-        var interval = Store.CurrentPollInterval;
-        if (_popup is { Visible: true } && interval > TimeSpan.FromSeconds(10)) interval = TimeSpan.FromSeconds(10);
-        _nextPoll = DateTimeOffset.Now + interval;
-        await Store.RefreshAsync();
+        var now = DateTimeOffset.Now;
+        var due = _sessions.Where(s => now >= s.NextPoll).ToList();
+        foreach (var s in due)
+        {
+            // With the popup open, refresh at least every 10s so what you're looking at is current.
+            var interval = s.Store.CurrentPollInterval;
+            if (_popup is { Visible: true } && interval > TimeSpan.FromSeconds(10)) interval = TimeSpan.FromSeconds(10);
+            s.NextPoll = now + interval;
+        }
+        await Task.WhenAll(due.Select(s => s.Store.RefreshAsync()));
     }
+
+    /// <summary>A refresh of every NAS the user asked for.</summary>
+    public Task RefreshAllNowAsync() => Task.WhenAll(_sessions.ToList().Select(s => s.Store.RefreshNowAsync()));
 
     private static Version RunningVersion => typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0);
 
@@ -205,7 +279,8 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         // After sleep the network takes a moment; refresh soon rather than wait out the interval.
-        if (e.Mode == PowerModes.Resume) _nextPoll = DateTimeOffset.Now + TimeSpan.FromSeconds(5);
+        if (e.Mode != PowerModes.Resume) return;
+        _ui.BeginInvoke(() => { foreach (var s in _sessions) s.NextPoll = DateTimeOffset.Now + TimeSpan.FromSeconds(5); });
     }
 
     private void OnUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
@@ -219,33 +294,41 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         });
     }
 
-    private void OnStoreChanged()
+    private void OnStoreChanged(NasSession session)
     {
+        if (!_sessions.Contains(session)) return; // a removed NAS's last refresh finishing
         // Each refresh that worked, whoever started it, is followed by stats (popup open) and, now and then, disk.
-        if (Store.LastRefresh is { } at && at != _extrasAfter && Store.LastError is null)
+        var store = session.Store;
+        if (store.LastRefresh is { } at && at != session.ExtrasAfter && store.LastError is null)
         {
-            _extrasAfter = at;
-            _ = RefreshExtrasAsync();
+            session.ExtrasAfter = at;
+            _ = RefreshExtrasAsync(session);
         }
-        if (_pendingClick is { } click && FirstRefreshDone)
+        if (_pendingClick is { } click && (SessionFor(NotificationArgument.Parse(click).NasId) is not { } target || FirstRefreshDone(target)))
         {
             _pendingClick = null;
             OnNotificationClicked(click);
         }
+        ShowChanges();
+    }
+
+    private void ShowChanges()
+    {
         UpdateTrayIcon();
         _popup?.Render();
         _historyForm?.Reload();
     }
 
     /// <summary>Started and not awaited, so nothing may escape it.</summary>
-    private async Task RefreshExtrasAsync()
+    private async Task RefreshExtrasAsync(NasSession session)
     {
         try
         {
-            await FetchStatsAsync();
-            if (!_diskWatch.TryBegin(Settings.Primary.Id, DateTimeOffset.Now)) return;
-            if (await _quiet.RunAsync(Store.DiskAsync) is not { } disks || _quitting) return;
-            foreach (var full in _diskWatch.Update(Settings.Primary.Id, disks, DiskThreshold)) NotifyDiskFull(full);
+            await FetchStatsAsync(session);
+            var id = session.Profile.Id;
+            if (!_diskWatch.TryBegin(id, DateTimeOffset.Now)) return;
+            if (await _quiet.RunAsync(session.Store.DiskAsync) is not { } disks || _quitting) return;
+            foreach (var full in _diskWatch.Update(id, disks, DiskThreshold)) NotifyDiskFull(session, full);
             _popup?.Render();
         }
         catch (Exception e)
@@ -254,20 +337,27 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         }
     }
 
-    private async Task FetchStatsAsync()
+    private async Task FetchStatsAsync(NasSession session)
     {
-        if (_popup is not { Visible: true } || _fetchingStats || Store.LastError is not null) return;
-        _fetchingStats = true;
+        if (_popup is not { Visible: true } || session.FetchingStats || session.Store.LastError is not null) return;
+        session.FetchingStats = true;
         try
         {
-            var stats = await _quiet.RunAsync(Store.StatsAsync);
+            var stats = await _quiet.RunAsync(session.Store.StatsAsync);
             if (_quitting || _popup is not { Visible: true }) return;
-            Stats = stats ?? new Dictionary<string, ContainerStats>(); // none shown rather than old figures
+            session.Stats = stats ?? new Dictionary<string, ContainerStats>(); // none shown rather than old figures
             _popup.Render();
         }
         catch (Exception e) { Log.Write("CPU and memory", e); } // ShowPopup doesn't await this either
-        finally { _fetchingStats = false; }
+        finally { session.FetchingStats = false; }
     }
+
+    /// <summary>A NAS's filesystems at or over the warning threshold, from its last disk check.</summary>
+    public IReadOnlyList<DiskUsage> FullDisks(NasSession session) => _diskWatch.Full(session.Profile.Id, DiskThreshold);
+
+    /// <summary>The popup's disk lines, each with its NAS's name when there is more than one.</summary>
+    public IReadOnlyList<string> FullDiskLines =>
+        _sessions.SelectMany(s => FullDisks(s).Select(d => SeveralNases ? $"{s.Name}: {DiskFullText(d)}" : DiskFullText(d))).ToList();
 
     /// <summary>"/share/CACHEDEV1_DATA is 93% full, 120 GB free"</summary>
     public static string DiskFullText(DiskUsage d) =>
@@ -275,44 +365,23 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     private void UpdateTrayIcon()
     {
-        ServiceStatus? status = Store.LastRefresh is null && Store.LastError is null ? null : Store.OverallStatus;
-        if (Store.LastError is { Kind: BallastErrorKind.NotConfigured }) status = null;
+        var status = NasOverview.Worst(_sessions.Select(s => s.Store.TrayStatus));
+        var busy = status is null && _sessions.Any(s => s.Store.IsRefreshing && s.Store.LastRefresh is null);
         var size = SystemInformation.SmallIconSize.Width;
-        var key = (status, Store.ProblemCount, Store.IsRefreshing && Store.LastRefresh is null, size);
+        var key = (status, _sessions.Sum(s => s.Store.ProblemCount), busy, size);
         if (key != _iconKey)
         {
             _iconKey = key;
-            var icon = TrayIconRenderer.Render(status, Store.ProblemCount, key.Item3, size);
+            var icon = TrayIconRenderer.Render(status, key.Item2, busy, size);
             _tray.Icon = icon;
             _currentIcon?.Dispose();
             _currentIcon = icon;
         }
-        _tray.Text = Truncate(TrayTooltip(), 127);
+        _tray.Text = NasOverview.Tooltip(Demo, _sessions.Select(s => (s.Name, s.Store.Summary())).ToList());
     }
 
-    private string TrayTooltip()
-    {
-        if (Demo) return "Ballast (demo): " + Summary();
-        return "Ballast: " + Summary();
-    }
-
-    public string Summary()
-    {
-        if (Store.LastError is { Kind: BallastErrorKind.NotConfigured }) return "Not set up yet";
-        if (Store.LastRefresh is null) return "Connecting…";
-        if (!Store.DataIsFresh) return Store.LastError?.Title ?? "Can't reach the NAS";
-        var running = Store.ActiveContainers.Count;
-        var problems = Store.ProblemCount;
-        var text = problems switch
-        {
-            0 => $"{running} running, all healthy",
-            1 => $"{running} running, 1 needs attention",
-            _ => $"{running} running, {problems} need attention",
-        };
-        var updates = Store.AvailableUpdateCount;
-        if (updates > 0) text += updates == 1 ? ", 1 update" : $", {updates} updates";
-        return text;
-    }
+    /// <summary>All NASes in one line, for the popup.</summary>
+    public string Summary() => NasOverview.Summary(_sessions.Select(s => s.Store).ToList());
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
 
@@ -335,14 +404,17 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             {
                 if (_popup is { Visible: true }) return;
                 _popupClosedAt = DateTime.Now;
-                Stats = new Dictionary<string, ContainerStats>(); // read afresh at the next open
+                foreach (var s in _sessions) s.Stats = new Dictionary<string, ContainerStats>(); // read afresh at the next open
             };
         }
         _popup.ShowNearTray();
-        if (Store.LastRefresh is null || DateTimeOffset.Now - Store.LastRefresh > TimeSpan.FromSeconds(10))
-            _ = Store.RefreshAsync(); // stats follow it
-        else
-            _ = FetchStatsAsync();
+        foreach (var s in _sessions)
+        {
+            if (s.Store.LastRefresh is null || DateTimeOffset.Now - s.Store.LastRefresh > TimeSpan.FromSeconds(10))
+                _ = s.Store.RefreshAsync(); // stats follow it
+            else
+                _ = FetchStatsAsync(s);
+        }
     }
 
     public void ShowSettings()
@@ -359,7 +431,11 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _settingsForm.Activate();
     }
 
-    public void ShowSetup()
+    /// <summary>Setup for the first NAS, or for a new one when there is none yet.</summary>
+    public void ShowSetup() => ShowSetup(Settings.Nases.FirstOrDefault());
+
+    /// <summary>Setup for this NAS; null sets up a new one, which is added when it finishes.</summary>
+    public void ShowSetup(NasProfile? nas)
     {
         _popup?.Hide();
         if (_setupForm is { IsDisposed: false })
@@ -367,7 +443,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             _setupForm.Activate();
             return;
         }
-        _setupForm = new SetupWizardForm(this);
+        _setupForm = new SetupWizardForm(this, nas);
         _setupForm.FormClosed += (_, _) =>
         {
             _setupForm = null;
@@ -407,23 +483,39 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             (_, _) => Task.FromResult<int?>(10));
     }
 
-    /// <summary>Called by the setup wizard once its check passed: keeps the connection it set up.</summary>
+    /// <summary>
+    /// Called by the setup wizard once its check passed: keeps the connection it set up. A NAS set up again
+    /// changes in place (same id: its store holds that object); a new one joins the list.
+    /// </summary>
     public void SetupFinished(NasProfile found)
     {
-        // Into the first NAS in place (same id): the store holds that object.
-        var nas = Settings.Primary;
-        nas.Name = found.Name;
-        nas.NasType = found.NasType;
-        nas.SshDestination = found.SshDestination;
-        nas.AgentMode = found.AgentMode;
-        nas.AgentPath = found.AgentPath;
-        nas.UseSudo = found.UseSudo;
-        nas.ReachabilityPort = found.ReachabilityPort;
-        ForgetDisks(nas.Id); // it may be another NAS now
+        if (Settings.Nases.FirstOrDefault(n => n.Id == found.Id) is { } nas)
+        {
+            nas.Name = found.Name;
+            nas.NasType = found.NasType;
+            nas.SshDestination = found.SshDestination;
+            nas.AgentMode = found.AgentMode;
+            nas.AgentPath = found.AgentPath;
+            nas.UseSudo = found.UseSudo;
+            nas.ReachabilityPort = found.ReachabilityPort;
+            ForgetDisks(nas.Id); // it may be another NAS now
+        }
+        else Settings.Nases.Add(found);
         Settings.HasCompletedOnboarding = true;
         Settings.Save();
         // An open Settings window still shows the old connection, and its Save would put that back.
         _settingsForm?.Close();
+        SettingsChanged();
+    }
+
+    /// <summary>Takes a NAS off the list, with its hidden and muted containers. Its history file stays on disk.</summary>
+    public void RemoveNas(NasProfile nas)
+    {
+        Settings.Nases.Remove(nas);
+        var prefix = nas.Key("");
+        Settings.HiddenContainers.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
+        Settings.MutedContainers.RemoveWhere(k => k.StartsWith(prefix, StringComparison.Ordinal));
+        Settings.Save();
         SettingsChanged();
     }
 
@@ -445,32 +537,30 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     }
 
     /// <summary>One log window per container: asking again brings the open one forward.</summary>
-    public void ShowLogs(Container c)
+    public void ShowLogs(NasSession nas, Container c)
     {
         _popup?.Hide();
-        if (_logsForms.TryGetValue(c.Name, out var open) && !open.IsDisposed)
+        var key = nas.Profile.Key(c.Name);
+        if (_logsForms.TryGetValue(key, out var open) && !open.IsDisposed)
         {
             if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
             open.Activate();
             return;
         }
         var name = c.Name;
-        var form = new LogsForm(Theme.Current(), c.DisplayName, () => Store.LogsAsync(name));
-        form.FormClosed += (_, _) => _logsForms.Remove(name);
-        _logsForms[name] = form;
+        var store = nas.Store;
+        var form = new LogsForm(Theme.Current(), SeveralNases ? $"{c.DisplayName} on {nas.Name}" : c.DisplayName, () => store.LogsAsync(name));
+        form.FormClosed += (_, _) => _logsForms.Remove(key);
+        _logsForms[key] = form;
         form.Show();
         form.Activate();
     }
-
-    /// <summary>The NAS's docker path, asked once per session per destination.</summary>
-    private (string Destination, string DockerPath)? _docker;
-    private bool _openingShell;
 
     /// <summary>
     /// The user's own interactive ssh into the container, in Windows Terminal when it is there.
     /// Not an agent call: the agent never runs exec.
     /// </summary>
-    public async Task OpenShellAsync(Container c)
+    public async Task OpenShellAsync(NasSession nas, Container c)
     {
         _popup?.Hide();
         if (Demo)
@@ -478,30 +568,31 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             MessageBox.Show("Demo mode has no NAS to open a shell on.", "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        var destination = Settings.Primary.SshDestination.Trim();
-        if (_docker?.Destination != destination)
+        var profile = nas.Profile;
+        var destination = profile.SshDestination.Trim();
+        if (nas.Docker?.Destination != destination)
         {
-            if (_openingShell) return; // a second click while the first one asks the NAS
-            _openingShell = true;
+            if (nas.OpeningShell) return; // a second click while the first one asks the NAS
+            nas.OpeningShell = true;
             _tray.Text = "Ballast: connecting to open a shell…";
             try
             {
-                var (check, error) = await Store.TestConnectionAsync();
+                var (check, error) = await nas.Store.TestConnectionAsync();
                 if (check is null) { ShowShellError(error!); return; }
-                _docker = (destination, check.DockerPath);
+                nas.Docker = (destination, check.DockerPath);
             }
             finally
             {
-                _openingShell = false;
+                nas.OpeningShell = false;
                 UpdateTrayIcon(); // the usual tooltip again
             }
         }
         try
         {
-            var ssh = string.IsNullOrWhiteSpace(Settings.Primary.SshExecutable) ? SshContainerSource.DefaultSshExecutable() : Settings.Primary.SshExecutable.Trim();
+            var ssh = string.IsNullOrWhiteSpace(profile.SshExecutable) ? SshContainerSource.DefaultSshExecutable() : profile.SshExecutable.Trim();
             var terminal = WindowsTerminal();
-            var (file, args) = ShellCommand.Build(ssh, destination, SshContainerSource.IdentityFiles(), Settings.Primary.UseSudo,
-                _docker.Value.DockerPath, c.Name, terminal);
+            var (file, args) = ShellCommand.Build(ssh, destination, SshContainerSource.IdentityFiles(), profile.UseSudo,
+                nas.Docker!.Value.DockerPath, c.Name, terminal);
             // Shell execute, so plain ssh gets a console window of its own; through cmd, so a failure stays readable.
             var keepOpen = terminal is null ? ShellCommand.KeepOpenCommandLine(file, args) : null;
             var start = keepOpen is not null
@@ -529,38 +620,35 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         return File.Exists(wt) ? wt : null;
     }
 
-    /// <summary>Projects with a batch running, by NAS and project, so their header menu stays disabled for the whole batch.</summary>
-    private readonly HashSet<string> _busyProjects = [];
-    private string ProjectKey(string project) => $"{Settings.Primary.SshDestination.Trim()}\n{project}";
-    public bool IsProjectBusy(string project) => _busyProjects.Contains(ProjectKey(project));
+    public static bool IsProjectBusy(NasSession nas, string project) => nas.BusyProjects.Contains(project);
 
     /// <summary>
     /// The project's containers shown, one after another through the same per-container action
     /// (each row shows its own busy state); every failure in one message at the end.
     /// </summary>
-    public async Task PerformAllAsync(string project, ContainerAction action, IReadOnlyList<Container> containers)
+    public static async Task PerformAllAsync(NasSession nas, string project, ContainerAction action, IReadOnlyList<Container> containers)
     {
-        var key = ProjectKey(project);
-        if (!_busyProjects.Add(key)) return;
+        if (!nas.BusyProjects.Add(project)) return;
         IReadOnlyList<string> failures;
-        try { failures = await Store.PerformAllAsync(action, containers); }
-        finally { _busyProjects.Remove(key); }
+        try { failures = await nas.Store.PerformAllAsync(action, containers); }
+        finally { nas.BusyProjects.Remove(project); }
         if (failures.Count == 0) return;
         // The banner shows one failure; clear it only when it is one of these, which the message lists.
-        if (Store.ActionError is { } shown && failures.Contains(shown)) Store.DismissActionError();
+        if (nas.Store.ActionError is { } shown && failures.Contains(shown)) nas.Store.DismissActionError();
         MessageBox.Show(string.Join("\n", failures), "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
-    /// <summary>Called by the Settings window after saving.</summary>
+    /// <summary>Called by the Settings window after saving, and after setup or a NAS removed.</summary>
     public void SettingsChanged()
     {
         ApplyHotkey();
         ApplyStartWithWindows();
         ApplyKnownRelease();
-        _nextPoll = DateTimeOffset.MinValue;
+        SyncSessions();
+        foreach (var s in _sessions) s.NextPoll = DateTimeOffset.MinValue;
         _iconKey = (null, -1, false, 0);
-        _ = Store.RefreshNowAsync();
-        OnStoreChanged();
+        _ = RefreshAllNowAsync();
+        ShowChanges();
     }
 
     private void ApplyHotkey()
@@ -586,59 +674,66 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     // ---- Notifications ----
 
-    public void Post(IReadOnlyList<DowntimeEvent> events)
+    private void Post(NasSession nas, IReadOnlyList<DowntimeEvent> events)
     {
         if (!Settings.NotifyOnUnexpectedExit) return;
-        var wanted = events.Where(e => e.IsNotifiable && !Store.IsMuted(e.ContainerName)).ToList();
+        var wanted = events.Where(e => e.IsNotifiable && !nas.Store.IsMuted(e.ContainerName)).ToList();
         if (wanted.Count == 0) return;
-        NotifyStopped(wanted);
+        NotifyStopped(nas, wanted);
     }
 
     /// <summary>One container gets Restart and Logs buttons; several get one to open Ballast.</summary>
-    public void NotifyStopped(IReadOnlyList<DowntimeEvent> wanted)
+    public void NotifyStopped(NasSession nas, IReadOnlyList<DowntimeEvent> wanted)
     {
         var now = DateTimeOffset.Now;
+        var on = SeveralNases ? $" on {nas.Name}" : "";
         if (wanted.Count == 1)
         {
             var name = wanted[0].ContainerName;
-            _notifier.Show($"{name} stopped", Truncate(wanted[0].NotificationBody(now), 250), ToolTipIcon.Warning,
-                ("Restart", $"restart:{name}"), ("Logs", $"logs:{name}"));
+            _notifier.Show($"{name} stopped{on}", Truncate(wanted[0].NotificationBody(now), 250), ToolTipIcon.Warning,
+                ("Restart", NotificationArgument.Format("restart", nas.Profile.Id, name)),
+                ("Logs", NotificationArgument.Format("logs", nas.Profile.Id, name)));
         }
         else
         {
-            _notifier.Show($"{wanted.Count} containers stopped", Truncate(string.Join(", ", wanted.Select(e => e.ContainerName)), 250), ToolTipIcon.Warning,
+            _notifier.Show($"{wanted.Count} containers stopped{on}", Truncate(string.Join(", ", wanted.Select(e => e.ContainerName)), 250), ToolTipIcon.Warning,
                 ("Open Ballast", Notifier.OpenArgument));
         }
     }
 
-    public void NotifyDiskFull(DiskUsage d) =>
-        _notifier.Show("A disk on the NAS is almost full", DiskFullText(d) + ".", ToolTipIcon.Warning, ("Open Ballast", Notifier.OpenArgument));
+    public void NotifyDiskFull(NasSession nas, DiskUsage d) =>
+        _notifier.Show(SeveralNases ? $"A disk on {nas.Name} is almost full" : "A disk on the NAS is almost full", DiskFullText(d) + ".",
+            ToolTipIcon.Warning, ("Open Ballast", Notifier.OpenArgument));
 
     public void NotifyRelease(string version) =>
         _notifier.Show($"Ballast {version} is out", "Download it from GitHub, or open Ballast for the link.", ToolTipIcon.Info, ("Download", "update"));
 
-    /// <summary>A click that started Ballast, held until the first refresh has found the containers.</summary>
+    /// <summary>A click that started Ballast, held until the first refresh of its NAS has found the containers.</summary>
     private string? _pendingClick;
-    private bool FirstRefreshDone => Store.LastRefresh is not null || Store.LastError is not null;
+    private static bool FirstRefreshDone(NasSession s) => s.Store.LastRefresh is not null || s.Store.LastError is not null;
+
+    /// <summary>The NAS a notification names; no id is the first NAS (1.2's notifications, and the ones without a NAS).</summary>
+    private NasSession? SessionFor(string? nasId) =>
+        nasId is null ? _sessions.FirstOrDefault() : _sessions.FirstOrDefault(s => s.Profile.Id == nasId);
 
     /// <summary>
-    /// A click on a notification or one of its buttons. A container that is gone opens the popup instead,
-    /// and so does Restart on one that is running and healthy again (an old notification).
+    /// A click on a notification or one of its buttons. A container that is gone, or a NAS that is, opens the popup
+    /// instead, and so does Restart on one that is running and healthy again (an old notification).
     /// </summary>
     public void OnNotificationClicked(string argument)
     {
         if (_quitting) return;
-        if (!FirstRefreshDone) { _pendingClick = argument; return; }
-        var colon = argument.IndexOf(':');
-        var (verb, name) = colon < 0 ? (argument, "") : (argument[..colon], argument[(colon + 1)..]);
-        var container = Store.Containers.FirstOrDefault(c => c.Name == name);
-        switch (verb)
+        var arg = NotificationArgument.Parse(argument);
+        var nas = SessionFor(arg.NasId);
+        if (nas is not null && !FirstRefreshDone(nas)) { _pendingClick = argument; return; }
+        var container = nas?.Store.Containers.FirstOrDefault(c => c.Name == arg.Name);
+        switch (arg.Verb)
         {
-            case "restart" when container is not null && !(container.State == DockerState.Running && Store.AssessmentFor(container).Status == ServiceStatus.Healthy):
-                _ = RestartFromNotificationAsync(container);
+            case "restart" when container is not null && !(container.State == DockerState.Running && nas!.Store.AssessmentFor(container).Status == ServiceStatus.Healthy):
+                _ = RestartFromNotificationAsync(nas!, container);
                 break;
             case "logs" when container is not null:
-                ShowLogs(container);
+                ShowLogs(nas!, container);
                 break;
             case "update" when NewerRelease is not null:
                 OpenNewerRelease();
@@ -649,10 +744,10 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         }
     }
 
-    private async Task RestartFromNotificationAsync(Container c)
+    private async Task RestartFromNotificationAsync(NasSession nas, Container c)
     {
         // A failure shows in the popup's banner, as from the row menu.
-        if (await Store.PerformAsync(ContainerAction.Restart, c) is not null) ShowPopup();
+        if (await nas.Store.PerformAsync(ContainerAction.Restart, c) is not null) ShowPopup();
     }
 
     // ---- Shutdown ----

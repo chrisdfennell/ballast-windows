@@ -81,7 +81,7 @@ public sealed class ContainerStore
         NasProfile? profile = null)
     {
         _settings = settings;
-        _profile = profile ?? settings.Primary;
+        _profile = profile ?? settings.Nases.FirstOrDefault() ?? new NasProfile();
         _makeSource = makeSource;
         _probe = probe ?? new ServiceProbe();
         _historyStore = historyStore ?? new InMemoryDowntimeHistoryStore();
@@ -168,6 +168,31 @@ public sealed class ContainerStore
         !DataIsFresh ? ServiceStatus.Unknown : StatusResolver.Aggregate(VisibleContainers.Where(c => c.State.IsUp()).Select(AssessmentFor));
 
     public int ProblemCount => VisibleContainers.Count(c => c.State.IsUp() && AssessmentFor(c).Status >= ServiceStatus.Degraded);
+
+    /// <summary>This NAS's part of the tray dot: null before anything is known, and while it isn't set up.</summary>
+    public ServiceStatus? TrayStatus =>
+        LastError is { Kind: BallastErrorKind.NotConfigured } || (LastRefresh is null && LastError is null) ? null : OverallStatus;
+
+    /// <summary>One line on where this NAS stands: "10 running, 2 need attention, 3 updates".</summary>
+    public string Summary()
+    {
+        if (LastError is { Kind: BallastErrorKind.NotConfigured }) return "Not set up yet";
+        if (LastRefresh is null) return "Connecting…";
+        if (!DataIsFresh) return LastError?.Title ?? "Can't reach the NAS";
+        return CountsText(ActiveContainers.Count, ProblemCount, AvailableUpdateCount);
+    }
+
+    public static string CountsText(int running, int problems, int updates)
+    {
+        var text = problems switch
+        {
+            0 => $"{running} running, all healthy",
+            1 => $"{running} running, 1 needs attention",
+            _ => $"{running} running, {problems} need attention",
+        };
+        if (updates > 0) text += updates == 1 ? ", 1 update" : $", {updates} updates";
+        return text;
+    }
 
     public bool IsBusy(Container c) => _busy.Contains(c.Id);
 

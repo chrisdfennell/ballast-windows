@@ -36,6 +36,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 - **History** of crashes, restarts, stops and updates, and a tray dot that turns amber or red when something isn't healthy.
 - **A Windows notification when a container crashes**, with **Restart** and **Logs** buttons on it.
 - **Works with most NAS brands**: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster and plain Linux.
+- **More than one NAS** in the same list, a section each, with one tray dot for all of them.
 - **A setup wizard** that does the SSH key, the agent and the checks for you. Your NAS password is used once and never saved.
 - **Tells you when a new Ballast is out**: it asks GitHub once a day and puts a download link in the popup and the tray menu.
 
@@ -92,7 +93,7 @@ Windows SmartScreen may warn the first time, since the files aren't code-signed:
 
     Ballast.exe --demo
 
-Demo mode shows ten sample containers with every status (healthy, unhealthy, restarting, stopped, image updates) and keeps its settings separate from the real ones.
+Demo mode shows ten sample containers with every status (healthy, unhealthy, restarting, stopped, image updates) and keeps its settings separate from the real ones. `Ballast.exe --demo --two` adds a second demo NAS, `backup-nas`, to show the list with more than one NAS.
 
 ## Set up
 
@@ -141,7 +142,7 @@ What the wizard does differently for each NAS, and what it can't do for you:
 
 ## Using it
 
-- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit, plus *Download Ballast x.y.z…* when a new version is out.
+- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again, for the first NAS if you have several) and Quit, plus *Download Ballast x.y.z…* when a new version is out.
 - Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, logs, a shell, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
 - Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+L logs for the selected row (from the filter box, the first match), Ctrl+Y history, Ctrl+, settings, Esc close.
 - **Logs** (row menu or Ctrl+L) opens a window with the container's last 500 lines, newest at the bottom, in your local time. Type in the filter (Ctrl+F) to show only matching lines, tick **Follow** to read it again every 3 seconds while the window is open, and **Copy** copies the lines shown. With an agent installed on the NAS (Installed mode) from before Ballast 1.2, the window asks you to run *Set up…* again to update it.
@@ -155,6 +156,20 @@ What the wizard does differently for each NAS, and what it can't do for you:
 ### Container labels
 
 Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `ballast.path`, `ballast.name`, `ballast.group`, `ballast.hide=true`, `ballast.notify=false`, `ballast.updates=false`, `ballast.probe=false`.
+
+## More than one NAS
+
+Ballast can watch several NASes at once. *Settings > Connection > Add a NAS…* runs the setup wizard for a new one; the NASes you have stay as they are.
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-two-nas-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-two-nas.png" alt="The Ballast popup with two NASes: each NAS's name above its own Compose projects" width="380"></picture>
+</p>
+
+- The list has a section per NAS, headed by its name, with its Compose projects under it. The filter, the Running and Stopped tabs and the counts at the top cover all of them. With one NAS the list looks as it always has.
+- A NAS that can't be reached says why in its own section, in place of its containers. The others carry on as before: their rows, their notifications and the tray dot. The dot shows the worst state across all NASes; one that can't be reached counts as gray, as a single NAS does, so it only shows when everything else is healthy. The tray icon's tooltip has a line per NAS.
+- Everything on a row works on that row's NAS: logs, a shell, start, stop and restart, the project menu, hide and mute. Notifications name the NAS, and their **Restart** and **Logs** buttons act on the container on that NAS. The disk warning says which NAS's disk is nearly full.
+- History has a NAS column.
+- *Settings > Connection* lists the NASes. Pick one to give it a *Name*, run setup for it again, or change its *Advanced* fields. *Remove…* takes it off the list after asking: nothing on the NAS changes, and its history file stays in `%APPDATA%\Ballast`.
 
 ## What's different from the Mac version
 
@@ -176,7 +191,7 @@ Ballast stores no passwords: the setup wizard uses your NAS password once and fo
 Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
 
 1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
-2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, checks its CPU, memory and disk figures, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, checks its CPU, memory and disk figures, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits; then it starts again with two demo NASes, checks each has its section, and switches the second one off to check that the first one's rows, the tray dot and its notifications stay as they were), builds the installer with Inno Setup, then installs and uninstalls it silently.
 3. The exe, the installer and the checksums are kept with each run under *Actions*.
 
 Screenshots are only taken when you start a build by hand (*Actions* > *Build* > *Run workflow*) or push a release tag. That run also saves each window in light and dark mode and puts the pictures on the `screenshots` branch, which the README shows.

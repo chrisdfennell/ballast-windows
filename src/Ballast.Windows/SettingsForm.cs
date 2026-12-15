@@ -1,6 +1,7 @@
 // Ballast for Windows — GPL-3.0.
 
 using System.Diagnostics;
+using System.Text.Json;
 
 namespace Ballast.Windows;
 
@@ -8,6 +9,15 @@ internal sealed class SettingsForm : Form
 {
     private readonly TrayApp _app;
 
+    private readonly ListBox _nasList = new() { Height = 84, IntegralHeight = false };
+    private readonly TextBox _name = new();
+    private readonly Label _status = new() { AutoSize = true, UseMnemonic = false, Anchor = AnchorStyles.Left };
+    private readonly Button _setup = new() { AutoSize = true };
+    private readonly Button _remove = new() { Text = "Remove…", AutoSize = true };
+    /// <summary>Copies of the NASes being edited, saved into the real ones by Save. A blank one stands in when there is none.</summary>
+    private readonly List<NasProfile> _drafts = [];
+    private int _current = -1;
+    private bool _switching;
     private readonly TextBox _destination = new();
     private readonly TextBox _lanHost = new();
     private readonly TextBox _remoteHost = new();
@@ -31,6 +41,10 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _startup = new() { Text = "Start Ballast when I sign in to Windows", AutoSize = true };
 
     private readonly ListBox _hidden = new() { Height = 120, IntegralHeight = false };
+    private readonly List<(NasSession Nas, string Name)> _hiddenEntries = [];
+
+    /// <summary>The NASes listed on the Connection tab, for the smoke test.</summary>
+    internal IReadOnlyList<string> NasNames => _nasList.Items.Cast<string>().ToList();
 
     public SettingsForm(TrayApp app)
     {
@@ -110,27 +124,48 @@ internal sealed class SettingsForm : Form
         var page = new TabPage("Connection");
         var grid = Grid();
 
-        // The setup wizard owns the connection: this tab says where it stands, and keeps the fields for changes by hand.
-        var s = _app.Settings;
-        var status = new Label
+        // The setup wizard adds and connects each NAS: this tab lists them, says where the selected one stands,
+        // and keeps its fields for changes by hand.
+        var add = new Button { Text = "Add a NAS…", AutoSize = true };
+        add.Click += (_, _) =>
         {
-            Text = s.IsConfigured ? $"Connected to {s.Primary.SshDestination.Trim()} ({NasPreset.For(s.Primary.NasType).Name.Split(" (")[0]})" : "Not set up yet",
-            AutoSize = true,
-            UseMnemonic = false,
-            Anchor = AnchorStyles.Left,
+            Save(); // what was changed here is kept
+            Close();
+            _app.ShowSetup(null);
         };
-        var setup = new Button { Text = s.IsConfigured ? "Run setup again…" : "Set up…", AutoSize = true };
-        setup.Click += (_, _) =>
+        _remove.Click += (_, _) => RemoveSelected();
+        var side = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+        side.Controls.AddRange([add, _remove]);
+        var nasRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 3, 0, 6) };
+        nasRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        nasRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _nasList.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+        _nasList.AccessibleName = "NASes";
+        nasRow.Controls.Add(_nasList, 0, 0);
+        nasRow.Controls.Add(side, 1, 0);
+        _nasList.SelectedIndexChanged += (_, _) => SelectNas(_nasList.SelectedIndex);
+        Row(grid, null, nasRow);
+
+        Row(grid, "Name", _name, "What Ballast calls this NAS. Blank uses its host name.");
+        _name.TextChanged += (_, _) =>
+        {
+            if (_switching || _current < 0) return;
+            _drafts[_current].Name = _name.Text.Trim();
+            ShowList();
+        };
+
+        _setup.Click += (_, _) =>
         {
             Save(); // what was changed on the other tabs is kept, and the wizard starts from it
+            var nas = _app.Settings.Nases.FirstOrDefault(n => n.Id == _drafts[_current].Id);
             Close();
-            _app.ShowSetup();
+            _app.ShowSetup(nas);
         };
         var statusRow = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(0, 3, 0, 6) };
         statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         statusRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        statusRow.Controls.Add(status, 0, 0);
-        statusRow.Controls.Add(setup, 1, 0);
+        statusRow.Controls.Add(_status, 0, 0);
+        statusRow.Controls.Add(_setup, 1, 0);
         Row(grid, null, statusRow);
 
         var advanced = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, Margin = Padding.Empty, Visible = false };
@@ -196,13 +231,18 @@ internal sealed class SettingsForm : Form
 
         var actions = new FlowLayoutPanel { AutoSize = true };
         var checkNow = new Button { Text = "Check for image updates now", AutoSize = true };
-        checkNow.Click += async (_, _) => { checkNow.Enabled = false; await _app.Store.CheckForUpdatesAsync(); checkNow.Enabled = true; };
+        checkNow.Click += async (_, _) =>
+        {
+            checkNow.Enabled = false;
+            await Task.WhenAll(_app.Sessions.Select(s => s.Store.CheckForUpdatesAsync()));
+            checkNow.Enabled = true;
+        };
         var testNotification = new Button { Text = "Send a test notification", AutoSize = true };
         testNotification.Click += (_, _) =>
         {
             var was = _app.Settings.NotifyOnUnexpectedExit;
             _app.Settings.NotifyOnUnexpectedExit = true;
-            _app.Store.SendTestNotification();
+            _app.Sessions[0].Store.SendTestNotification();
             _app.Settings.NotifyOnUnexpectedExit = was;
         };
         actions.Controls.AddRange([checkNow, testNotification]);
@@ -222,7 +262,12 @@ internal sealed class SettingsForm : Form
         var unhide = new Button { Text = "Show again", AutoSize = true };
         unhide.Click += (_, _) =>
         {
-            if (_hidden.SelectedItem is string name) { _app.Store.Unhide(name); LoadHidden(); }
+            if (_hidden.SelectedIndex is var i and >= 0)
+            {
+                var (nas, name) = _hiddenEntries[i];
+                nas.Store.Unhide(name);
+                LoadHidden();
+            }
         };
         Row(grid, null, unhide);
         page.Controls.Add(grid);
@@ -258,16 +303,10 @@ internal sealed class SettingsForm : Form
     private void LoadValues()
     {
         var s = _app.Settings;
-        var nas = s.Primary;
-        _destination.Text = nas.SshDestination;
-        _destination.PlaceholderText = NasPreset.For(nas.NasType).ExampleDestination;
-        _lanHost.Text = nas.LanHost;
-        _remoteHost.Text = nas.RemoteHost;
-        _mode.SelectedIndex = nas.AgentMode == AgentMode.Inline ? 0 : 1;
-        _agentPath.Text = nas.AgentPath;
-        _agentPath.Enabled = nas.AgentMode == AgentMode.Installed;
-        _sudo.Checked = nas.UseSudo;
-        _sshExe.Text = nas.SshExecutable;
+        _drafts.AddRange(s.Nases.Select(n => JsonSerializer.Deserialize<NasProfile>(JsonSerializer.Serialize(n))!));
+        if (_drafts.Count == 0) _drafts.Add(new NasProfile()); // typed in by hand under Advanced, it is added on Save
+        ShowList();
+        SelectNas(0);
         _autoRefresh.Checked = s.AutoRefreshEnabled;
         _interval.Value = (decimal)Math.Clamp(s.RefreshIntervalSeconds, 10, 3600);
         _hotkey.Text = s.Hotkey;
@@ -284,17 +323,93 @@ internal sealed class SettingsForm : Form
         LoadHidden();
     }
 
+    private void ShowList()
+    {
+        _switching = true;
+        _nasList.BeginUpdate();
+        _nasList.Items.Clear();
+        foreach (var d in _drafts) _nasList.Items.Add(d.DisplayName.Length > 0 ? d.DisplayName : "New NAS");
+        _nasList.SelectedIndex = _current;
+        _nasList.EndUpdate();
+        _switching = false;
+    }
+
+    /// <summary>Keeps the fields of the NAS shown so far in its copy, then shows this one's.</summary>
+    private void SelectNas(int index)
+    {
+        if (_switching || index < 0 || index == _current) return;
+        if (_current >= 0) Keep(_drafts[_current]);
+        _current = index;
+        var nas = _drafts[index];
+        _switching = true;
+        _name.Text = nas.Name;
+        _name.PlaceholderText = nas.EffectiveLanHost;
+        _destination.Text = nas.SshDestination;
+        _destination.PlaceholderText = NasPreset.For(nas.NasType).ExampleDestination;
+        _lanHost.Text = nas.LanHost;
+        _remoteHost.Text = nas.RemoteHost;
+        _mode.SelectedIndex = nas.AgentMode == AgentMode.Inline ? 0 : 1;
+        _agentPath.Text = nas.AgentPath;
+        _agentPath.Enabled = nas.AgentMode == AgentMode.Installed;
+        _sudo.Checked = nas.UseSudo;
+        _sshExe.Text = nas.SshExecutable;
+        _switching = false;
+        _testResult.Text = "";
+        var saved = _app.Settings.Nases.Any(n => n.Id == nas.Id);
+        _status.Text = nas.IsConfigured ? $"Connected to {nas.SshDestination.Trim()} ({NasPreset.For(nas.NasType).Name.Split(" (")[0]})" : "Not set up yet";
+        _setup.Text = saved && nas.IsConfigured ? "Run setup again…" : "Set up…";
+        _remove.Enabled = saved;
+        ShowList();
+    }
+
+    private void Keep(NasProfile draft)
+    {
+        var c = Candidate();
+        draft.Name = _name.Text.Trim();
+        draft.SshDestination = c.SshDestination;
+        draft.LanHost = c.LanHost;
+        draft.RemoteHost = c.RemoteHost;
+        draft.AgentMode = c.AgentMode;
+        draft.AgentPath = c.AgentPath;
+        draft.UseSudo = c.UseSudo;
+        draft.SshExecutable = c.SshExecutable;
+    }
+
+    private void RemoveSelected()
+    {
+        var draft = _drafts[_current];
+        if (_app.Settings.Nases.FirstOrDefault(n => n.Id == draft.Id) is not { } nas) return;
+        var answer = MessageBox.Show(this, $"Remove {nas.DisplayName} from Ballast?\n\nIts containers stop showing here. Nothing on the NAS changes.",
+            "Ballast", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+        if (answer != DialogResult.OK) return;
+        _app.RemoveNas(nas);
+        _drafts.RemoveAt(_current);
+        if (_drafts.Count == 0) _drafts.Add(new NasProfile());
+        _current = -1;
+        ShowList();
+        SelectNas(0);
+        LoadHidden();
+    }
+
     private void LoadHidden()
     {
         _hidden.Items.Clear();
-        foreach (var name in _app.Store.HiddenContainerNames) _hidden.Items.Add(name);
+        _hiddenEntries.Clear();
+        foreach (var nas in _app.Sessions)
+            foreach (var name in nas.Store.HiddenContainerNames)
+            {
+                _hiddenEntries.Add((nas, name));
+                _hidden.Items.Add(_app.SeveralNases ? $"{name} ({nas.Name})" : name);
+            }
     }
 
+    /// <summary>The selected NAS as the fields have it now.</summary>
     private NasProfile Candidate()
     {
         var c = new NasProfile
         {
-            NasType = _app.Settings.Primary.NasType, // the wizard's to change
+            Id = _drafts[_current].Id,
+            NasType = _drafts[_current].NasType, // the wizard's to change
             SshDestination = _destination.Text.Trim(),
             LanHost = _lanHost.Text.Trim(),
             RemoteHost = _remoteHost.Text.Trim(),
@@ -318,7 +433,7 @@ internal sealed class SettingsForm : Form
             _test.Enabled = true;
             return;
         }
-        var (check, error) = await _app.Store.TestConnectionAsync(candidate);
+        var (check, error) = await _app.Sessions[0].Store.TestConnectionAsync(candidate);
         if (IsDisposed) return;
         if (check is not null)
         {
@@ -337,18 +452,27 @@ internal sealed class SettingsForm : Form
     private void Save()
     {
         var s = _app.Settings;
-        var c = Candidate();
-        var nas = s.Primary;
-        // Another box now: its disks start from nothing, not from the old one's warnings.
-        if (nas.SshDestination.Trim() != c.SshDestination) _app.ForgetDisks(nas.Id);
-        nas.SshDestination = c.SshDestination;
-        nas.LanHost = c.LanHost;
-        nas.RemoteHost = c.RemoteHost;
-        nas.AgentMode = c.AgentMode;
-        nas.AgentPath = c.AgentPath;
-        nas.UseSudo = c.UseSudo;
-        nas.SshExecutable = c.SshExecutable;
-        if (nas.Name.Trim().Length == 0) nas.Name = nas.EffectiveLanHost;
+        Keep(_drafts[_current]);
+        foreach (var d in _drafts)
+        {
+            if (s.Nases.FirstOrDefault(n => n.Id == d.Id) is not { } nas)
+            {
+                if (d.IsConfigured) s.Nases.Add(d); // entered by hand, without the wizard
+                else continue;
+                nas = d;
+            }
+            // Another box now: its disks start from nothing, not from the old one's warnings.
+            if (nas.SshDestination.Trim() != d.SshDestination) _app.ForgetDisks(nas.Id);
+            nas.Name = d.Name;
+            nas.SshDestination = d.SshDestination;
+            nas.LanHost = d.LanHost;
+            nas.RemoteHost = d.RemoteHost;
+            nas.AgentMode = d.AgentMode;
+            nas.AgentPath = d.AgentPath;
+            nas.UseSudo = d.UseSudo;
+            nas.SshExecutable = d.SshExecutable;
+            if (nas.Name.Trim().Length == 0) nas.Name = nas.EffectiveLanHost;
+        }
         s.AutoRefreshEnabled = _autoRefresh.Checked;
         s.RefreshIntervalSeconds = (double)_interval.Value;
         s.Hotkey = _hotkey.Text.Trim();

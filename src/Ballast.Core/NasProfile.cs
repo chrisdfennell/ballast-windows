@@ -51,6 +51,9 @@ public sealed class NasProfile
         }
     }
 
+    /// <summary>The name shown for this NAS: its Name, else its host.</summary>
+    [JsonIgnore] public string DisplayName => Name.Trim().Length > 0 ? Name.Trim() : EffectiveLanHost;
+
     /// <summary>This NAS's downtime history, next to settings.json.</summary>
     [JsonIgnore] public string HistoryFileName => $"history-{Id}.json";
 

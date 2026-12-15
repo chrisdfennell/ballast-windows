@@ -26,8 +26,10 @@ internal sealed class PopupForm : Form
     // Control.Visible reads false while the window itself is hidden, so keep our own flag for layout.
     private bool _bannerShown;
     private bool _diskBannerShown;
+    private ContainerStore? _bannerStore;
     /// <summary>For the smoke test.</summary>
     internal string DiskBannerText => _diskBannerShown ? _diskBanner.Text : "";
+    internal ContainerList List => _list;
 
     public PopupForm(TrayApp app)
     {
@@ -49,7 +51,7 @@ internal sealed class PopupForm : Form
         _refresh = new FlatGlyphButton("", "Refresh (Ctrl+R)");
         _history = new FlatGlyphButton("", "History (Ctrl+Y)");
         _settings = new FlatGlyphButton("", "Settings (Ctrl+,)");
-        _refresh.Click += async (_, _) => await _app.Store.RefreshNowAsync();
+        _refresh.Click += async (_, _) => await _app.RefreshAllNowAsync();
         _history.Click += (_, _) => _app.ShowHistory();
         _settings.Click += (_, _) => _app.ShowSettings();
 
@@ -176,25 +178,44 @@ internal sealed class PopupForm : Form
     public void Render()
     {
         if (IsDisposed) return;
-        var store = _app.Store;
+        var sessions = _app.Sessions;
+        var several = _app.SeveralNases;
         _summary.Text = _app.Summary();
 
-        var running = store.ActiveContainers;
-        var stopped = store.StoppedContainers;
-        _runningTab.Text = $"Running  {running.Count}";
-        _stoppedTab.Text = $"Stopped  {stopped.Count}";
+        // With several NASes, one whose list is out of date shows why in place of its containers.
+        IReadOnlyList<Container> Shown(NasSession s, bool stopped) =>
+            several && !s.Store.DataIsFresh ? [] : stopped ? s.Store.StoppedContainers : s.Store.ActiveContainers;
+        _runningTab.Text = $"Running  {sessions.Sum(s => Shown(s, false).Count)}";
+        _stoppedTab.Text = $"Stopped  {sessions.Sum(s => Shown(s, true).Count)}";
         _runningTab.Selected = !_showStopped;
         _stoppedTab.Selected = _showStopped;
 
         var filter = _filter.Text.Trim();
-        IEnumerable<Container> shown = _showStopped ? stopped : running;
-        if (filter.Length > 0)
-            shown = shown.Where(c => c.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
-                                     || c.Image.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
-                                     || (c.ComposeProject?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) ?? false));
-        var list = shown.ToList();
-        var groups = store.GroupsOf(list);
-        _list.SetContainers(groups, groups.Count > 1 || groups.Any(g => g.Name != "Other"));
+        var sections = new List<NasSection>();
+        foreach (var nas in sessions)
+        {
+            IEnumerable<Container> shown = Shown(nas, _showStopped);
+            if (filter.Length > 0)
+                shown = shown.Where(c => c.DisplayName.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                                         || c.Image.Contains(filter, StringComparison.CurrentCultureIgnoreCase)
+                                         || (c.ComposeProject?.Contains(filter, StringComparison.CurrentCultureIgnoreCase) ?? false));
+            var groups = nas.Store.GroupsOf(shown.ToList());
+            var showGroupHeaders = groups.Count > 1 || groups.Any(g => g.Name != "Other");
+            if (!several)
+            {
+                sections.Add(new NasSection(nas, groups, showGroupHeaders));
+                continue;
+            }
+            var (line, isError) = SectionLine(nas.Store);
+            if (line is null && groups.Count == 0)
+            {
+                if (filter.Length > 0) continue; // nothing of this NAS matches
+                line = _showStopped ? "No stopped containers." : "No running containers.";
+            }
+            sections.Add(new NasSection(nas, groups, showGroupHeaders, nas.Name, line, isError));
+        }
+        _list.SetSections(sections);
+        var store = sessions[0].Store;
         _list.EmptyText =
             filter.Length > 0 ? $"Nothing matches \"{filter}\"."
             : store.LastError is { Kind: BallastErrorKind.NotConfigured } ? "Ballast isn't connected to a NAS yet."
@@ -207,26 +228,38 @@ internal sealed class PopupForm : Form
         _list.Invalidate();
     }
 
+    /// <summary>The line under a NAS's name when something keeps its list from being current.</summary>
+    private static (string? Text, bool IsError) SectionLine(ContainerStore store) => store.LastError switch
+    {
+        { Kind: BallastErrorKind.NotConfigured } => ("Not set up yet. Set it up under Settings > Connection.", true),
+        { } error => ($"{error.Title}. {error.Hint}", true),
+        null when store.LastRefresh is null => ("Connecting…", false),
+        _ => (null, false),
+    };
+
     private void RenderBanner()
     {
-        var full = _app.FullDisks;
+        var full = _app.FullDiskLines;
         _diskBannerShown = full.Count > 0;
         _diskBanner.Visible = _diskBannerShown;
-        _diskBanner.Text = string.Join("\n", full.Select(TrayApp.DiskFullText));
+        _diskBanner.Text = string.Join("\n", full);
         _diskBanner.BackColor = Blend(Theme.Degraded, _theme.Background, _theme.Dark ? 0.30 : 0.18);
         _diskBanner.ForeColor = _theme.Text;
 
-        var store = _app.Store;
+        var sessions = _app.Sessions;
+        var several = _app.SeveralNases;
+        var store = sessions[0].Store;
         string? text = null;
         Color color = Theme.Degraded;
         _bannerAction = null;
-        if (store.ActionError is { } actionError)
+        _bannerStore = sessions.Select(s => s.Store).FirstOrDefault(s => s.ActionError is not null);
+        if (_bannerStore?.ActionError is { } actionError)
         {
             text = actionError + "  (click to dismiss)";
             color = Theme.Down;
             _bannerAction = "dismiss";
         }
-        else if (store.LastError is { } error)
+        else if (!several && store.LastError is { } error) // with several NASes, each one's error is in its section
         {
             if (error.Kind == BallastErrorKind.NotConfigured)
             {
@@ -240,9 +273,11 @@ internal sealed class PopupForm : Form
             }
             _bannerAction = error.Kind == BallastErrorKind.NotConfigured ? "setup" : "settings";
         }
-        else if (store.Warnings.Count > 0)
+        else
         {
-            text = string.Join("\n", store.Warnings.Take(2));
+            var warnings = sessions.Where(s => !several || s.Store.DataIsFresh)
+                .SelectMany(s => s.Store.Warnings.Select(w => several ? $"{s.Name}: {w}" : w)).Take(2).ToList();
+            if (warnings.Count > 0) text = string.Join("\n", warnings);
         }
 
         _bannerShown = text is not null;
@@ -256,20 +291,20 @@ internal sealed class PopupForm : Form
 
     private void OnBannerClick()
     {
-        if (_bannerAction == "dismiss") _app.Store.DismissActionError();
+        if (_bannerAction == "dismiss") _bannerStore?.DismissActionError();
         else if (_bannerAction == "settings") _app.ShowSettings();
         else if (_bannerAction == "setup") _app.ShowSetup();
     }
 
     private void RenderFooter()
     {
-        var store = _app.Store;
+        var stores = _app.Sessions.Select(s => s.Store).ToList();
         var parts = new List<string>();
-        if (store.IsRefreshing) parts.Add("Refreshing…");
-        else if (store.LastRefresh is { } at) parts.Add("Updated " + RelativeTime.Format(at, DateTimeOffset.Now));
-        if (store.HostSelection is { } host)
+        if (stores.Any(s => s.IsRefreshing)) parts.Add("Refreshing…");
+        else if (stores.Select(s => s.LastRefresh).Max() is { } at) parts.Add("Updated " + RelativeTime.Format(at, DateTimeOffset.Now));
+        if (stores.Count == 1 && stores[0].HostSelection is { } host)
             parts.Add(host.IsRemote ? $"via {host.Host} (remote)" : $"via {host.Host}");
-        if (store.IsCheckingForUpdates) parts.Add("checking for image updates");
+        if (stores.Any(s => s.IsCheckingForUpdates)) parts.Add("checking for image updates");
         // First, so a long footer cuts off the other parts rather than the link.
         if (_app.NewerRelease is { } release) parts.Insert(0, $"Ballast {release.Version.ToString(3)} is out · Download");
         _footer.Text = string.Join("  ·  ", parts);
@@ -317,10 +352,10 @@ internal sealed class PopupForm : Form
                 else Hide();
                 return true;
             case Keys.Control | Keys.F: _filter.Focus(); _filter.SelectAll(); return true;
-            case Keys.Control | Keys.R or Keys.F5: _ = _app.Store.RefreshNowAsync(); return true;
+            case Keys.Control | Keys.R or Keys.F5: _ = _app.RefreshAllNowAsync(); return true;
             case Keys.Control | Keys.Oemcomma: _app.ShowSettings(); return true;
             case Keys.Control | Keys.Y: _app.ShowHistory(); return true;
-            case Keys.Control | Keys.L when _list.SelectedOrFirst is { } logsFor: _app.ShowLogs(logsFor); return true;
+            case Keys.Control | Keys.L when _list.SelectedOrFirst is { } logsFor: _app.ShowLogs(logsFor.Nas, logsFor.Container); return true;
             case Keys.Control | Keys.Tab or Keys.Control | Keys.Shift | Keys.Tab:
                 _showStopped = !_showStopped; Render(); return true;
             case Keys.Control | Keys.D1: _showStopped = false; Render(); return true;

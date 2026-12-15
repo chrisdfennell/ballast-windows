@@ -49,18 +49,6 @@ public sealed class AppSettings
 
     [JsonIgnore] public bool IsConfigured => Nases.Any(n => n.IsConfigured);
 
-    /// <summary>The first NAS, added blank when there is none yet.</summary>
-    // shortcut: the app shows one NAS until it has a section per NAS; then it uses Nases itself.
-    [JsonIgnore]
-    public NasProfile Primary
-    {
-        get
-        {
-            if (Nases.Count == 0) Nases.Add(new NasProfile());
-            return Nases[0];
-        }
-    }
-
     [JsonIgnore] public string? FilePath { get; private set; }
 
     /// <summary>Where Core reports what it shrugged off (a failed rename or copy); the app points it at its log.</summary>

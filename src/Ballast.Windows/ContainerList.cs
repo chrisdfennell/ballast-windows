@@ -6,11 +6,19 @@ using System.Drawing.Drawing2D;
 
 namespace Ballast.Windows;
 
-/// <summary>The rows in the popup: a header per compose stack, then one row per container.</summary>
+/// <summary>
+/// One NAS's part of the list. With several NASes it starts with the NAS's <paramref name="Title"/>, and a
+/// <paramref name="Line"/> under it says what keeps its containers from showing (an error, "Connecting…").
+/// </summary>
+internal sealed record NasSection(NasSession Nas, IReadOnlyList<ContainerGroup> Groups, bool ShowGroupHeaders, string? Title = null, string? Line = null, bool LineIsError = false);
+
+/// <summary>The rows in the popup: per NAS (when there are several) its name, then a header per compose stack, then one row per container.</summary>
 internal sealed class ContainerList : Control
 {
-    /// <summary>A header row carries its group's containers, for the project menu.</summary>
-    private sealed record Row(string? Header, Container? Container, IReadOnlyList<Container>? Group = null);
+    private enum RowKind { Nas, Line, Group, Container }
+
+    /// <summary>Every row knows its NAS; a group header carries its group's containers, for the project menu.</summary>
+    private sealed record Row(RowKind Kind, NasSession Nas, string? Text = null, Container? Container = null, IReadOnlyList<Container>? Group = null, bool IsError = false);
 
     private readonly TrayApp _app;
     private Theme _theme;
@@ -38,20 +46,33 @@ internal sealed class ContainerList : Control
     private float Dpi => DeviceDpi / 96f;
     private int HeaderHeight => (int)(26 * Dpi);
     private int RowHeight => (int)(46 * Dpi);
-    private int RowTop(int index) => _rows.Take(index).Sum(r => r.Header is null ? RowHeight : HeaderHeight) - _scroll;
-    public int ContentHeight => _rows.Sum(r => r.Header is null ? RowHeight : HeaderHeight);
+    private int HeightOf(Row r) => r.Kind switch
+    {
+        RowKind.Container => RowHeight,
+        RowKind.Group => HeaderHeight,
+        RowKind.Nas => (int)(32 * Dpi),
+        _ => (int)(40 * Dpi),
+    };
+    private int RowTop(int index) => _rows.Take(index).Sum(HeightOf) - _scroll;
+    public int ContentHeight => _rows.Sum(HeightOf);
     public int VisibleRowCount => _rows.Count(r => r.Container is not null);
 
     public void ApplyTheme(Theme theme) { _theme = theme; Invalidate(); }
 
-    public void SetContainers(IReadOnlyList<ContainerGroup> groups, bool showHeaders)
+    public void SetSections(IReadOnlyList<NasSection> sections)
     {
         var selectedId = _selected >= 0 && _selected < _rows.Count ? _rows[_selected].Container?.Id : null;
         var rows = new List<Row>();
-        foreach (var g in groups)
+        foreach (var section in sections)
         {
-            if (showHeaders) rows.Add(new Row(g.Name, null, g.Containers));
-            rows.AddRange(g.Containers.Select(c => new Row(null, c)));
+            var nas = section.Nas;
+            if (section.Title is not null) rows.Add(new Row(RowKind.Nas, nas, section.Title));
+            if (section.Line is not null) rows.Add(new Row(RowKind.Line, nas, section.Line, IsError: section.LineIsError));
+            foreach (var g in section.Groups)
+            {
+                if (section.ShowGroupHeaders) rows.Add(new Row(RowKind.Group, nas, g.Name, Group: g.Containers));
+                rows.AddRange(g.Containers.Select(c => new Row(RowKind.Container, nas, Container: c)));
+            }
         }
         var before = ContentHeight;
         _rows = rows;
@@ -85,23 +106,39 @@ internal sealed class ContainerList : Control
         using var nameFont = new Font(Font.FontFamily, 10f, FontStyle.Regular);
         using var subFont = new Font(Font.FontFamily, 8.5f);
         using var headerFont = new Font(Font.FontFamily, 8.5f, FontStyle.Bold);
+        using var nasFont = new Font(Font.FontFamily, 10f, FontStyle.Bold);
         var pad = (int)(12 * Dpi);
 
         var y = -_scroll;
         for (var i = 0; i < _rows.Count; i++)
         {
             var row = _rows[i];
-            var h = row.Header is null ? RowHeight : HeaderHeight;
+            var h = HeightOf(row);
             if (y + h >= 0 && y <= Height)
             {
-                if (row.Header is { } header)
+                switch (row.Kind)
                 {
-                    TextRenderer.DrawText(g, header.ToUpperInvariant(), headerFont, new Rectangle(pad, y, Width - pad * 2, h),
-                        _theme.SubtleText, TextFormatFlags.Bottom | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
-                }
-                else
-                {
-                    PaintRow(g, row.Container!, new Rectangle(0, y, Width, h), i, nameFont, subFont, pad);
+                    case RowKind.Group:
+                        TextRenderer.DrawText(g, row.Text!.ToUpperInvariant(), headerFont, new Rectangle(pad, y, Width - pad * 2, h),
+                            _theme.SubtleText, TextFormatFlags.Bottom | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                        break;
+                    case RowKind.Nas:
+                        if (i > 0)
+                        {
+                            using var line = new Pen(_theme.Border);
+                            g.DrawLine(line, pad, y + 2 * Dpi, Width - pad, y + 2 * Dpi);
+                        }
+                        TextRenderer.DrawText(g, row.Text, nasFont, new Rectangle(pad, y, Width - pad * 2, h - (int)(2 * Dpi)),
+                            _theme.Text, TextFormatFlags.Bottom | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                        break;
+                    case RowKind.Line:
+                        TextRenderer.DrawText(g, row.Text, subFont, new Rectangle(pad, y, Width - pad * 2, h),
+                            row.IsError ? Theme.Down : _theme.SubtleText,
+                            TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                        break;
+                    default:
+                        PaintRow(g, row.Nas, row.Container!, new Rectangle(0, y, Width, h), i, nameFont, subFont, pad);
+                        break;
                 }
             }
             y += h;
@@ -126,8 +163,15 @@ internal sealed class ContainerList : Control
 
     public string EmptyText { get; set; } = "";
 
-    private void PaintRow(Graphics g, Container c, Rectangle r, int index, Font nameFont, Font subFont, int pad)
+    // For the smoke test: what the list shows of each NAS.
+    internal IReadOnlyList<string> NasTitles => _rows.Where(r => r.Kind == RowKind.Nas).Select(r => r.Text!).ToList();
+    internal int ContainerRowsOf(NasSession nas) => _rows.Count(r => r.Nas == nas && r.Kind == RowKind.Container);
+    internal void ScrollToEnd() { _scroll = ContentHeight; ClampScroll(); Invalidate(); }
+    internal string? LineOf(NasSession nas) => _rows.FirstOrDefault(r => r.Nas == nas && r.Kind == RowKind.Line)?.Text;
+
+    private void PaintRow(Graphics g, NasSession nas, Container c, Rectangle r, int index, Font nameFont, Font subFont, int pad)
     {
+        var store = nas.Store;
         var hovered = index == _hover || index == _selected;
         if (hovered)
         {
@@ -136,8 +180,8 @@ internal sealed class ContainerList : Control
             g.FillPath(b, path);
         }
 
-        var a = _app.Store.AssessmentFor(c);
-        var busy = _app.Store.IsBusy(c);
+        var a = store.AssessmentFor(c);
+        var busy = store.IsBusy(c);
         var up = c.State.IsUp();
         var dotColor = up ? Theme.For(a.Status) : Color.FromArgb(120, Theme.Unknown);
         var d = 9 * Dpi;
@@ -149,11 +193,11 @@ internal sealed class ContainerList : Control
             g.FillEllipse(hole, pad + 2 * Dpi, r.Y + (r.Height - d) / 2 + 2 * Dpi, d - 4 * Dpi, d - 4 * Dpi);
         }
 
-        var buttonsWidth = hovered ? ButtonRects(r, c).Sum(b => b.Rect.Width + (int)(4 * Dpi)) : 0;
+        var buttonsWidth = hovered ? ButtonRects(r, store, c).Sum(b => b.Rect.Width + (int)(4 * Dpi)) : 0;
         var textLeft = pad + (int)(20 * Dpi);
         var textWidth = r.Width - textLeft - pad - buttonsWidth;
 
-        var update = _app.Store.UpdateStatusFor(c);
+        var update = store.UpdateStatusFor(c);
         var name = DisplayName(c);
         var nameRect = new Rectangle(textLeft, r.Y + (int)(5 * Dpi), textWidth, (int)(20 * Dpi));
         TextRenderer.DrawText(g, name, nameFont, nameRect, up ? _theme.Text : _theme.SubtleText,
@@ -167,9 +211,9 @@ internal sealed class ContainerList : Control
             g.FillEllipse(ub, x, nameRect.Y + 6 * Dpi, 6 * Dpi, 6 * Dpi);
         }
 
-        var sub = busy ? "Working…" : Subtitle(c, a, update);
+        var sub = busy ? "Working…" : Subtitle(store, c, a, update);
         var subRect = new Rectangle(textLeft, r.Y + (int)(24 * Dpi), textWidth, (int)(17 * Dpi));
-        if (up && _app.Stats.TryGetValue(c.Id, out var stats))
+        if (up && nas.Stats.TryGetValue(c.Id, out var stats))
         {
             // "3% · 412 MB", right-aligned; the subtitle gives way.
             var usage = $"{stats.CpuPercent.ToString("0", CultureInfo.InvariantCulture)}% · {ByteSize.Format(stats.MemoryBytes)}";
@@ -182,7 +226,7 @@ internal sealed class ContainerList : Control
 
         if (!hovered) return;
         using var glyphs = new Font(IconFontName, 10f);
-        foreach (var (kind, rect, glyph, _) in ButtonRects(r, c))
+        foreach (var (kind, rect, glyph, _) in ButtonRects(r, store, c))
         {
             if (kind == _hoverButton && index == _hover)
             {
@@ -205,7 +249,7 @@ internal sealed class ContainerList : Control
         return name;
     }
 
-    private string Subtitle(Container c, StatusAssessment a, ImageUpdateStatus? update)
+    private static string Subtitle(ContainerStore store, Container c, StatusAssessment a, ImageUpdateStatus? update)
     {
         if (!c.State.IsUp())
         {
@@ -215,7 +259,7 @@ internal sealed class ContainerList : Control
         }
         if (a.Status != ServiceStatus.Healthy) return a.Reason;
         if (update is { IsUpdate: true }) return update.Summary;
-        var endpoint = _app.Store.PrimaryEndpoint(c);
+        var endpoint = store.PrimaryEndpoint(c);
         return endpoint is not null ? UrlText(endpoint.Url) : a.Reason;
     }
 
@@ -228,7 +272,7 @@ internal sealed class ContainerList : Control
     internal static readonly string IconFontName =
         new System.Drawing.Text.InstalledFontCollection().Families.Any(f => f.Name == "Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
 
-    private List<(HitButton Kind, Rectangle Rect, string Glyph, string Tip)> ButtonRects(Rectangle r, Container c)
+    private List<(HitButton Kind, Rectangle Rect, string Glyph, string Tip)> ButtonRects(Rectangle r, ContainerStore store, Container c)
     {
         var size = (int)(28 * Dpi);
         var gap = (int)(4 * Dpi);
@@ -240,7 +284,7 @@ internal sealed class ContainerList : Control
         else
             list.Add((HitButton.Primary, new Rectangle(x, y, size, size), "", "Start"));
         x -= size + gap;
-        if (_app.Store.PrimaryEndpoint(c) is not null && c.State.IsUp())
+        if (store.PrimaryEndpoint(c) is not null && c.State.IsUp())
             list.Add((HitButton.Open, new Rectangle(x, y, size, size), "", "Open in browser"));
         return list;
     }
@@ -259,7 +303,7 @@ internal sealed class ContainerList : Control
         var y = -_scroll;
         for (var i = 0; i < _rows.Count; i++)
         {
-            var h = _rows[i].Header is null ? RowHeight : HeaderHeight;
+            var h = HeightOf(_rows[i]);
             if (p.Y >= y && p.Y < y + h) return i;
             y += h;
         }
@@ -274,7 +318,7 @@ internal sealed class ContainerList : Control
         if (index >= 0)
         {
             var r = new Rectangle(0, RowTop(index), Width, RowHeight);
-            foreach (var b in ButtonRects(r, _rows[index].Container!))
+            foreach (var b in ButtonRects(r, _rows[index].Nas.Store, _rows[index].Container!))
                 if (b.Rect.Contains(p)) { button = b.Kind; tip = b.Tip; }
         }
         if (index != _hover || button != _hoverButton)
@@ -310,29 +354,29 @@ internal sealed class ContainerList : Control
         Focus();
         if (e.Button == MouseButtons.Right && RowAt(e.Location) is var at and >= 0 && _rows[at].Group is { } group)
         {
-            ProjectMenu(_app, group)?.Show(this, e.Location);
+            ProjectMenu(_rows[at].Nas, group)?.Show(this, e.Location);
             return;
         }
         var index = IndexAt(e.Location);
         if (index < 0) return;
         _selected = index;
-        var c = _rows[index].Container!;
+        var (nas, c) = (_rows[index].Nas, _rows[index].Container!);
         if (e.Button == MouseButtons.Right)
         {
             Invalidate();
-            BuildMenu(c).Show(this, e.Location);
+            BuildMenu(nas, c).Show(this, e.Location);
             return;
         }
         if (e.Button != MouseButtons.Left) return;
         switch (_hoverButton)
         {
-            case HitButton.Open: OpenPrimary(c); break;
+            case HitButton.Open: OpenPrimary(nas.Store, c); break;
             case HitButton.Primary:
-                await _app.Store.PerformAsync(c.State.IsUp() ? ContainerAction.Restart : ContainerAction.Start, c);
+                await nas.Store.PerformAsync(c.State.IsUp() ? ContainerAction.Restart : ContainerAction.Start, c);
                 break;
             default:
-                if (_app.Store.PrimaryEndpoint(c) is not null && c.State.IsUp()) OpenPrimary(c);
-                else BuildMenu(c).Show(this, e.Location);
+                if (nas.Store.PrimaryEndpoint(c) is not null && c.State.IsUp()) OpenPrimary(nas.Store, c);
+                else BuildMenu(nas, c).Show(this, e.Location);
                 break;
         }
     }
@@ -352,12 +396,12 @@ internal sealed class ContainerList : Control
             case Keys.Home: Select(containerRows[0]); e.Handled = true; break;
             case Keys.End: Select(containerRows[^1]); e.Handled = true; break;
             case Keys.Enter when _selected >= 0:
-                var c = _rows[_selected].Container!;
-                if (_app.Store.PrimaryEndpoint(c) is not null) OpenPrimary(c);
+                var row = _rows[_selected];
+                if (row.Nas.Store.PrimaryEndpoint(row.Container!) is not null) OpenPrimary(row.Nas.Store, row.Container!);
                 e.Handled = true;
                 break;
             case Keys.Apps when _selected >= 0:
-                BuildMenu(_rows[_selected].Container!).Show(this, new Point((int)(40 * Dpi), RowTop(_selected) + RowHeight));
+                BuildMenu(_rows[_selected].Nas, _rows[_selected].Container!).Show(this, new Point((int)(40 * Dpi), RowTop(_selected) + RowHeight));
                 e.Handled = true;
                 break;
         }
@@ -365,8 +409,9 @@ internal sealed class ContainerList : Control
     }
 
     /// <summary>The selected container, else the first one shown: Ctrl+L from the filter box opens the top match.</summary>
-    public Container? SelectedOrFirst =>
-        (_selected >= 0 ? _rows[_selected].Container : null) ?? _rows.Select(r => r.Container).FirstOrDefault(c => c is not null);
+    public (NasSession Nas, Container Container)? SelectedOrFirst =>
+        (_selected >= 0 && _rows[_selected].Container is not null ? _rows[_selected] : _rows.FirstOrDefault(r => r.Container is not null)) is { } row
+            ? (row.Nas, row.Container!) : null;
 
     public void SelectFirst()
     {
@@ -388,9 +433,9 @@ internal sealed class ContainerList : Control
 
     // ---- Actions ----
 
-    private void OpenPrimary(Container c)
+    private static void OpenPrimary(ContainerStore store, Container c)
     {
-        if (_app.Store.PrimaryEndpoint(c) is { } e) Open(e.Url);
+        if (store.PrimaryEndpoint(c) is { } e) Open(e.Url);
     }
 
     public static void Open(Uri url)
@@ -405,9 +450,9 @@ internal sealed class ContainerList : Control
         try { Clipboard.SetText(text); } catch (Exception ex) { Log.Write("Copy", ex); }
     }
 
-    private ContextMenuStrip BuildMenu(Container c)
+    private ContextMenuStrip BuildMenu(NasSession nas, Container c)
     {
-        var store = _app.Store;
+        var store = nas.Store;
         var menu = new ContextMenuStrip();
         var endpoints = store.AllEndpoints(c);
         var up = c.State.IsUp();
@@ -423,8 +468,8 @@ internal sealed class ContainerList : Control
         }
 
         // Stopped containers too: their last lines usually say why they stopped.
-        menu.Items.Add(new ToolStripMenuItem("Logs", null, (_, _) => _app.ShowLogs(c)) { ShortcutKeyDisplayString = "Ctrl+L" });
-        if (up) menu.Items.Add("Open a shell", null, async (_, _) => await _app.OpenShellAsync(c));
+        menu.Items.Add(new ToolStripMenuItem("Logs", null, (_, _) => _app.ShowLogs(nas, c)) { ShortcutKeyDisplayString = "Ctrl+L" });
+        if (up) menu.Items.Add("Open a shell", null, async (_, _) => await _app.OpenShellAsync(nas, c));
         menu.Items.Add(new ToolStripSeparator());
 
         if (up)
@@ -489,27 +534,27 @@ internal sealed class ContainerList : Control
     /// A compose project's header menu: restart or stop the running ones, start the stopped ones.
     /// Null for the loose containers under "Other", which aren't a project.
     /// </summary>
-    internal static ContextMenuStrip? ProjectMenu(TrayApp app, IReadOnlyList<Container> group)
+    internal static ContextMenuStrip? ProjectMenu(NasSession nas, IReadOnlyList<Container> group)
     {
         if (group.Count == 0 || group[0].ComposeProject is not { } project) return null;
         var running = group.Where(c => c.State.IsUp()).ToList();
         var stopped = group.Where(c => !c.State.IsUp()).ToList();
-        var busy = app.IsProjectBusy(project) || group.Any(app.Store.IsBusy);
+        var busy = TrayApp.IsProjectBusy(nas, project) || group.Any(nas.Store.IsBusy);
         var menu = new ContextMenuStrip();
         void Add(string text, EventHandler click) => menu.Items.Add(text, null, click).Enabled = !busy;
 
         if (running.Count > 0)
         {
-            Add("Restart all", async (_, _) => await app.PerformAllAsync(project, ContainerAction.Restart, running));
+            Add("Restart all", async (_, _) => await TrayApp.PerformAllAsync(nas, project, ContainerAction.Restart, running));
             Add("Stop all…", async (_, _) =>
             {
                 var what = running.Count == 1 ? "the container" : $"the {running.Count} containers";
                 var answer = MessageBox.Show($"Stop {what} in {project}?", "Ballast", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
-                if (answer == DialogResult.OK) await app.PerformAllAsync(project, ContainerAction.Stop, running);
+                if (answer == DialogResult.OK) await TrayApp.PerformAllAsync(nas, project, ContainerAction.Stop, running);
             });
         }
         if (stopped.Count > 0)
-            Add("Start all", async (_, _) => await app.PerformAllAsync(project, ContainerAction.Start, stopped));
+            Add("Start all", async (_, _) => await TrayApp.PerformAllAsync(nas, project, ContainerAction.Start, stopped));
 
         menu.Closed += (_, _) => menu.BeginInvoke(() => menu.Dispose());
         return menu;

@@ -15,6 +15,9 @@ internal sealed class Notifier
     /// <summary>The argument of a click on the notification itself.</summary>
     public const string OpenArgument = "open";
 
+    /// <summary>The last notification asked for, title and button arguments, for the smoke test.</summary>
+    public (string Title, string[] Arguments) Last { get; private set; } = ("", []);
+
     private readonly NotifyIcon _fallback;
     private readonly bool _toasts;
 
@@ -38,6 +41,7 @@ internal sealed class Notifier
     /// <param name="icon">Only for the balloon that stands in when Windows won't show notifications.</param>
     public void Show(string title, string body, ToolTipIcon icon = ToolTipIcon.Info, params (string Label, string Argument)[] buttons)
     {
+        Last = (title, buttons.Select(b => b.Argument).ToArray());
         if (_toasts)
         {
             try
