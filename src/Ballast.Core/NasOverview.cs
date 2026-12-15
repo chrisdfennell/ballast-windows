@@ -5,8 +5,19 @@ namespace Ballast.Core;
 /// <summary>What the tray and the popup say about all the NASes together.</summary>
 public static class NasOverview
 {
-    /// <summary>The tray dot: the worst state of the NASes that have one; null while none has anything to show.</summary>
+    /// <summary>The worst of these states, ignoring nulls; null when there is none.</summary>
     public static ServiceStatus? Worst(IEnumerable<ServiceStatus?> statuses) => statuses.Max();
+
+    /// <summary>
+    /// The tray dot: the worst state of the NASes that report (fresh data). A NAS that can't be reached doesn't
+    /// change it while another one reports; it shows in its section and the tooltip. Only when none reports
+    /// does the dot take every NAS's state, gray for one that can't be reached, as with a single NAS.
+    /// </summary>
+    public static ServiceStatus? TrayStatus(IReadOnlyList<ContainerStore> stores)
+    {
+        var reporting = stores.Where(s => s.DataIsFresh && s.TrayStatus is not null).ToList();
+        return Worst((reporting.Count > 0 ? reporting : stores).Select(s => s.TrayStatus));
+    }
 
     /// <summary>
     /// One NAS: its own summary, as before. Several: the containers of every NAS that answers, counted together,

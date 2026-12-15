@@ -340,38 +340,64 @@ internal static class SmokeTest
             return popup;
         });
 
-        steps.Enqueue(("two NASes: one unreachable", () =>
+        // Two failed refreshes, as with one NAS, before a list counts as out of date.
+        void SwitchOff(NasSession nas)
+        {
+            app.DemoSource(nas.Profile).Unreachable = true;
+            Wait(() =>
+            {
+                if (!nas.Store.IsRefreshing) _ = nas.Store.RefreshAsync();
+                return !nas.Store.DataIsFresh;
+            }, $"{nas.Name} to be unreachable");
+            var line = $"Can't reach the NAS. ssh: connect to host {(nas == backup ? "backup-nas" : "nas.local")} port 22: Connection timed out";
+            Wait(() => Popup().List.LineOf(nas) == line, $"{nas.Name}'s error in its section");
+            if (Popup().List.ContainerRowsOf(nas) != 0) throw new InvalidOperationException($"{nas.Name}'s old containers are still listed");
+            if (!app.TrayText.Contains($"\n{nas.Name}: Can't reach the NAS")) throw new InvalidOperationException($"Tooltip \"{app.TrayText}\"");
+        }
+        // The NAS that still answers: no error, the same rows, its own dot, and its notifications go out as before.
+        void Unaffected(NasSession nas, int rows)
+        {
+            if (nas.Store.LastError is not null || !nas.Store.DataIsFresh) throw new InvalidOperationException($"{nas.Name} caught the other's error");
+            if (Popup().List.ContainerRowsOf(nas) != rows) throw new InvalidOperationException($"{nas.Name}'s rows changed");
+            if (app.TrayStatus != nas.Store.TrayStatus || app.TrayProblems != nas.Store.ProblemCount)
+                throw new InvalidOperationException($"The tray dot is {app.TrayStatus} ({app.TrayProblems}), {nas.Name} is {nas.Store.TrayStatus} ({nas.Store.ProblemCount})");
+            var was = app.Settings.NotifyOnUnexpectedExit;
+            app.Settings.NotifyOnUnexpectedExit = true;
+            nas.Store.SendTestNotification(); // through the store's own notifier, as a real exit is
+            app.Settings.NotifyOnUnexpectedExit = was;
+            var id = nas.Profile.Id;
+            Expect(app.LastNotification, $"ballast-test stopped on {nas.Name}", $"restart:{id}/ballast-test", $"logs:{id}/ballast-test");
+        }
+
+        steps.Enqueue(("two NASes: backup-nas unreachable", () =>
         {
             var rows = Popup().List.ContainerRowsOf(first);
             if (rows == 0 || rows != first.Store.ActiveContainers.Count) throw new InvalidOperationException($"{rows} rows for the first NAS");
             var (dot, problems) = (app.TrayStatus, app.TrayProblems);
-
-            app.DemoBackup!.Unreachable = true;
-            // Two failed refreshes, as with one NAS, before its list counts as out of date.
+            SwitchOff(backup);
+            Unaffected(first, rows);
+            if ((app.TrayStatus, app.TrayProblems) != (dot, problems)) throw new InvalidOperationException($"The tray dot went from {dot} ({problems}) to {app.TrayStatus} ({app.TrayProblems})");
+            app.OnNotificationClicked(NotificationArgument.Format("logs", first.Profile.Id, "plex"));
+            if (Open<LogsForm>() is not { } logs || logs.Text != $"Logs for plex on {first.Name}") throw new InvalidOperationException("Logs from the first NAS's notification");
+            logs.Close();
+        }));
+        // The first demo NAS has problems of its own, which would hide a gray dot: the healthy one must stay green.
+        steps.Enqueue(("two NASes: the first one unreachable", () =>
+        {
+            app.DemoSource(backup.Profile).Unreachable = false;
             Wait(() =>
             {
                 if (!backup.Store.IsRefreshing) _ = backup.Store.RefreshAsync();
-                return !backup.Store.DataIsFresh;
-            }, "backup-nas to be unreachable");
-            var line = "Can't reach the NAS. ssh: connect to host backup-nas port 22: Connection timed out";
-            Wait(() => Popup().List.LineOf(backup) == line, "backup-nas's error in its section");
-            if (Popup().List.ContainerRowsOf(backup) != 0) throw new InvalidOperationException("backup-nas's old containers are still listed");
-
-            // The first NAS: same rows, same dot, and its notifications go out as before.
-            if (first.Store.LastError is not null || !first.Store.DataIsFresh) throw new InvalidOperationException("The first NAS caught the other's error");
-            if (Popup().List.ContainerRowsOf(first) != rows) throw new InvalidOperationException("The first NAS's rows changed");
-            if ((app.TrayStatus, app.TrayProblems) != (dot, problems) || app.TrayStatus != first.Store.TrayStatus)
-                throw new InvalidOperationException($"The tray dot went from {dot} ({problems}) to {app.TrayStatus} ({app.TrayProblems})");
-            if (!app.TrayText.Contains("\nbackup-nas: Can't reach the NAS")) throw new InvalidOperationException($"Tooltip \"{app.TrayText}\"");
-            var was = app.Settings.NotifyOnUnexpectedExit;
-            app.Settings.NotifyOnUnexpectedExit = true;
-            first.Store.SendTestNotification(); // through the store's own notifier, as a real exit is
-            app.Settings.NotifyOnUnexpectedExit = was;
-            var id = first.Profile.Id;
-            Expect(app.LastNotification, $"ballast-test stopped on {first.Name}", $"restart:{id}/ballast-test", $"logs:{id}/ballast-test");
-            app.OnNotificationClicked(NotificationArgument.Format("logs", id, "plex"));
-            if (Open<LogsForm>() is not { } logs || logs.Text != $"Logs for plex on {first.Name}") throw new InvalidOperationException("Logs from the first NAS's notification");
-            logs.Close();
+                return backup.Store.DataIsFresh && backup.Store.LastError is null && Popup().List.ContainerRowsOf(backup) == 3;
+            }, "backup-nas back");
+            SwitchOff(first);
+            if (app.TrayStatus != ServiceStatus.Healthy) throw new InvalidOperationException($"The tray dot is {app.TrayStatus}, backup-nas is healthy");
+            Unaffected(backup, 3);
+        }));
+        steps.Enqueue(("two NASes: none reachable", () =>
+        {
+            SwitchOff(backup);
+            if (app.TrayStatus != ServiceStatus.Unknown) throw new InvalidOperationException($"With no NAS answering the tray dot is {app.TrayStatus}, not gray");
         }));
 
         steps.Enqueue(("two NASes: history", () =>

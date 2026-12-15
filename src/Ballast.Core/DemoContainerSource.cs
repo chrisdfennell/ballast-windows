@@ -37,14 +37,15 @@ public sealed class DemoContainerSource : IContainerSource
 
     private readonly string[][] _rows;
     private readonly string _disk;
+    private readonly string _host;
 
     /// <summary>The first demo NAS: ten containers in every state.</summary>
-    public DemoContainerSource() : this(Rows, DiskText) { }
+    public DemoContainerSource() : this(Rows, DiskText, "nas.local") { }
 
-    private DemoContainerSource(string[][] rows, string disk) => (_rows, _disk) = (rows, disk);
+    private DemoContainerSource(string[][] rows, string disk, string host) => (_rows, _disk, _host) = (rows, disk, host);
 
     /// <summary>The second demo NAS, "backup-nas": three healthy containers and a disk with room.</summary>
-    public static DemoContainerSource Backup() => new(BackupRows, "#ballast 1\n\"disk\"\t\"/volume1\"\t3998614552576\t1599445821030\n#end 1\n");
+    public static DemoContainerSource Backup() => new(BackupRows, "#ballast 1\n\"disk\"\t\"/volume1\"\t3998614552576\t1599445821030\n#end 1\n", "backup-nas");
 
     /// <summary>Answers every call as a NAS that is switched off would, for the smoke test.</summary>
     public bool Unreachable { get; set; }
@@ -52,7 +53,7 @@ public sealed class DemoContainerSource : IContainerSource
     private async Task Answer(int milliseconds = 150)
     {
         await Task.Delay(milliseconds).ConfigureAwait(false);
-        if (Unreachable) throw new BallastException(BallastErrorKind.HostUnreachable, "ssh: connect to host backup-nas port 22: Connection timed out", 255);
+        if (Unreachable) throw new BallastException(BallastErrorKind.HostUnreachable, $"ssh: connect to host {_host} port 22: Connection timed out", 255);
     }
 
     /// <summary>Repositories whose tag has moved on, with the version the demo registry names.</summary>

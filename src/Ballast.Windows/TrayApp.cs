@@ -32,9 +32,17 @@ internal sealed class TrayApp : ApplicationContext
     public IReadOnlyList<NasSession> Sessions => _sessions;
     /// <summary>With more than one NAS, the popup has a section per NAS and texts say which NAS they mean.</summary>
     public bool SeveralNases => _sessions.Count > 1;
-    /// <summary>The second demo NAS of <c>--demo --two</c>, which the smoke test switches off.</summary>
-    public DemoContainerSource? DemoBackup { get; }
     public const string DemoBackupId = "demobackupnas";
+    private readonly bool _twoNases;
+    private readonly Dictionary<string, DemoContainerSource> _demoSources = [];
+
+    /// <summary>A demo NAS's one source, so the smoke test can switch it off: <c>--demo --two</c>'s backup-nas, or the usual one.</summary>
+    public DemoContainerSource DemoSource(NasProfile nas)
+    {
+        if (!_demoSources.TryGetValue(nas.Id, out var source))
+            _demoSources[nas.Id] = source = nas.Id == DemoBackupId && _twoNases ? DemoContainerSource.Backup() : new DemoContainerSource();
+        return source;
+    }
 
     private readonly List<NasSession> _sessions = [];
     private NasProfile? _blank; // stands in while there is no NAS yet; never saved
@@ -93,7 +101,7 @@ internal sealed class TrayApp : ApplicationContext
             if (twoNases)
             {
                 Settings.Nases.Add(new NasProfile { Id = DemoBackupId, Name = "backup-nas", SshDestination = "demo@backup-nas", NasType = NasType.Synology });
-                DemoBackup = DemoContainerSource.Backup();
+                _twoNases = true;
             }
             _imageRegistry = new DemoImageRegistry();
         }
@@ -161,7 +169,7 @@ internal sealed class TrayApp : ApplicationContext
         var session = new NasSession(profile);
         session.Store = new ContainerStore(
             Settings,
-            Demo ? p => p.Id == DemoBackupId && DemoBackup is not null ? DemoBackup : new DemoContainerSource() : ContainerStore.SshSourceFor,
+            Demo ? DemoSource : ContainerStore.SshSourceFor,
             historyStore: Demo
                 ? new InMemoryDowntimeHistoryStore(profile.Id == DemoBackupId ? DemoHistory.Backup(DateTimeOffset.Now) : DemoHistory.Events(DateTimeOffset.Now))
                 : new FileDowntimeHistoryStore(Path.Combine(_dir, profile.HistoryFileName)),
@@ -365,7 +373,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private void UpdateTrayIcon()
     {
-        var status = NasOverview.Worst(_sessions.Select(s => s.Store.TrayStatus));
+        var status = NasOverview.TrayStatus(_sessions.Select(s => s.Store).ToList());
         var busy = status is null && _sessions.Any(s => s.Store.IsRefreshing && s.Store.LastRefresh is null);
         var size = SystemInformation.SmallIconSize.Width;
         var key = (status, _sessions.Sum(s => s.Store.ProblemCount), busy, size);
@@ -676,7 +684,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private void Post(NasSession nas, IReadOnlyList<DowntimeEvent> events)
     {
-        if (!Settings.NotifyOnUnexpectedExit) return;
+        if (!Settings.NotifyOnUnexpectedExit || !_sessions.Contains(nas)) return; // not for a removed NAS's last refresh
         var wanted = events.Where(e => e.IsNotifiable && !nas.Store.IsMuted(e.ContainerName)).ToList();
         if (wanted.Count == 0) return;
         NotifyStopped(nas, wanted);

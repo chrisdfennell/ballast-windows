@@ -47,10 +47,40 @@ public sealed class NasOverviewTests
         Assert.Equal("Can't reach the NAS", down.Summary());
 
         Assert.Equal(10, up.Containers.Count);
-        Assert.Equal(up.TrayStatus, NasOverview.Worst([up.TrayStatus, down.TrayStatus]));
-        Assert.True(up.TrayStatus > ServiceStatus.Unknown); // the demo has a restarting container
+        Assert.Equal(up.TrayStatus, NasOverview.TrayStatus([up, down]));
         Assert.Equal(up.Summary() + ", 1 NAS can't be reached", NasOverview.Summary([up, down]));
         Assert.Equal(up.Summary(), NasOverview.Summary([up]));
+    }
+
+    // Review focus 5: a healthy NAS next to one that can't be reached keeps a green dot.
+    [Fact]
+    public async Task UnreachableNasLeavesAHealthyDotAlone()
+    {
+        var first = new NasProfile { Name = "nas", SshDestination = "admin@nas" };
+        var second = new NasProfile { Name = "backup-nas", SshDestination = "admin@backup-nas" };
+        var settings = new AppSettings { Nases = [first, second] };
+        var (healthySource, downSource) = (DemoContainerSource.Backup(), DemoContainerSource.Backup());
+        var healthy = new ContainerStore(settings, _ => healthySource, new NoProbe(), profile: first);
+        var down = new ContainerStore(settings, _ => downSource, new NoProbe(), profile: second);
+        await Task.WhenAll(healthy.RefreshAsync(), down.RefreshAsync());
+        Assert.Equal(ServiceStatus.Healthy, NasOverview.TrayStatus([healthy, down]));
+
+        downSource.Unreachable = true;
+        await down.RefreshAsync();
+        Assert.True(down.DataIsFresh); // one failure: still reporting what it had
+        await down.RefreshAsync();
+        Assert.False(down.DataIsFresh);
+        Assert.Equal(ServiceStatus.Unknown, down.TrayStatus);
+        Assert.Equal(ServiceStatus.Healthy, NasOverview.TrayStatus([healthy, down]));
+        Assert.Equal(ServiceStatus.Healthy, NasOverview.TrayStatus([down, healthy]));
+        Assert.Equal(0, healthy.ProblemCount + down.ProblemCount);
+
+        // None reporting: gray, as with a single NAS that can't be reached.
+        healthySource.Unreachable = true;
+        await healthy.RefreshAsync();
+        await healthy.RefreshAsync();
+        Assert.Equal(ServiceStatus.Unknown, NasOverview.TrayStatus([healthy, down]));
+        Assert.Equal(ServiceStatus.Unknown, NasOverview.TrayStatus([down]));
     }
 
     [Fact]
@@ -61,6 +91,7 @@ public sealed class NasOverviewTests
         Assert.Equal("Connecting…", store.Summary());
         await store.RefreshAsync(); // not set up: the blank profile it falls back on has no destination
         Assert.Null(store.TrayStatus);
+        Assert.Null(NasOverview.TrayStatus([store]));
         Assert.Equal("Not set up yet", store.Summary());
         Assert.Equal("Not set up yet", NasOverview.Summary([store, store]));
     }

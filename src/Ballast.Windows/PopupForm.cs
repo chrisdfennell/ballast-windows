@@ -252,10 +252,11 @@ internal sealed class PopupForm : Form
         string? text = null;
         Color color = Theme.Degraded;
         _bannerAction = null;
-        _bannerStore = sessions.Select(s => s.Store).FirstOrDefault(s => s.ActionError is not null);
-        if (_bannerStore?.ActionError is { } actionError)
+        var acting = sessions.FirstOrDefault(s => s.Store.ActionError is not null);
+        _bannerStore = acting?.Store;
+        if (acting?.Store.ActionError is { } actionError)
         {
-            text = actionError + "  (click to dismiss)";
+            text = (several ? $"{acting.Name}: " : "") + actionError + "  (click to dismiss)";
             color = Theme.Down;
             _bannerAction = "dismiss";
         }

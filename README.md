@@ -166,7 +166,7 @@ Ballast can watch several NASes at once. *Settings > Connection > Add a NAS…* 
 </p>
 
 - The list has a section per NAS, headed by its name, with its Compose projects under it. The filter, the Running and Stopped tabs and the counts at the top cover all of them. With one NAS the list looks as it always has.
-- A NAS that can't be reached says why in its own section, in place of its containers. The others carry on as before: their rows, their notifications and the tray dot. The dot shows the worst state across all NASes; one that can't be reached counts as gray, as a single NAS does, so it only shows when everything else is healthy. The tray icon's tooltip has a line per NAS.
+- A NAS that can't be reached says why in its own section, in place of its containers. The others carry on as before: their rows, their notifications and the tray dot. The dot shows the worst state of the NASes that answer, so one that can't be reached doesn't change it; that NAS shows in its section and in the tray icon's tooltip, which has a line per NAS. Only when no NAS answers does the dot turn gray, as it does for a single NAS.
 - Everything on a row works on that row's NAS: logs, a shell, start, stop and restart, the project menu, hide and mute. Notifications name the NAS, and their **Restart** and **Logs** buttons act on the container on that NAS. The disk warning says which NAS's disk is nearly full.
 - History has a NAS column.
 - *Settings > Connection* lists the NASes. Pick one to give it a *Name*, run setup for it again, or change its *Advanced* fields. *Remove…* takes it off the list after asking: nothing on the NAS changes, and its history file stays in `%APPDATA%\Ballast`.

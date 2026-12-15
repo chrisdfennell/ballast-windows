@@ -61,7 +61,8 @@ internal sealed class ContainerList : Control
 
     public void SetSections(IReadOnlyList<NasSection> sections)
     {
-        var selectedId = _selected >= 0 && _selected < _rows.Count ? _rows[_selected].Container?.Id : null;
+        // By NAS and id: two NASes can't be told apart by a container id alone.
+        var selected = _selected >= 0 && _selected < _rows.Count && _rows[_selected].Container is { } was ? (_rows[_selected].Nas, was.Id) : default;
         var rows = new List<Row>();
         foreach (var section in sections)
         {
@@ -76,7 +77,7 @@ internal sealed class ContainerList : Control
         }
         var before = ContentHeight;
         _rows = rows;
-        _selected = selectedId is null ? -1 : _rows.FindIndex(r => r.Container?.Id == selectedId);
+        _selected = selected.Nas is null ? -1 : _rows.FindIndex(r => r.Nas == selected.Nas && r.Container?.Id == selected.Id);
         ClampScroll();
         if (ContentHeight != before) ContentHeightChanged?.Invoke(this, EventArgs.Empty);
         Invalidate();
