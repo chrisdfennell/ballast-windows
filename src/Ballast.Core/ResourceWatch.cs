@@ -5,42 +5,56 @@ using System.Globalization;
 namespace Ballast.Core;
 
 /// <summary>
-/// When to read the NAS's disks, and which full ones to tell the user about: each mount once,
+/// When to read each NAS's disks, and which full ones to tell the user about: each mount once,
 /// then again only after it has dropped <see cref="RearmPoints"/> below the threshold.
+/// Kept per NAS id, so one NAS's readings and notifications never stand in for another's.
 /// </summary>
 public sealed class DiskWatch
 {
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
     public const int RearmPoints = 5;
 
-    private DateTimeOffset _lastCheck = DateTimeOffset.MinValue;
-    private IReadOnlyList<DiskUsage> _disks = [];
-    private readonly HashSet<string> _notified = [];
+    private sealed class State
+    {
+        public DateTimeOffset LastCheck = DateTimeOffset.MinValue;
+        public IReadOnlyList<DiskUsage> Disks = [];
+        public readonly HashSet<string> Notified = [];
+    }
+
+    private readonly Dictionary<string, State> _byNas = [];
+
+    private State For(string nasId) => _byNas.TryGetValue(nasId, out var s) ? s : _byNas[nasId] = new State();
 
     /// <summary>True, and the clock restarted, when a check is due. A failed check waits its turn too.</summary>
-    public bool TryBegin(DateTimeOffset now)
+    public bool TryBegin(string nasId, DateTimeOffset now)
     {
-        if (now - _lastCheck < Interval) return false;
-        _lastCheck = now;
+        var s = For(nasId);
+        if (now - s.LastCheck < Interval) return false;
+        s.LastCheck = now;
         return true;
     }
 
     /// <summary>Takes a new reading; returns the mounts that have just become full enough to notify about.</summary>
-    public IReadOnlyList<DiskUsage> Update(IReadOnlyList<DiskUsage> disks, int thresholdPercent)
+    public IReadOnlyList<DiskUsage> Update(string nasId, IReadOnlyList<DiskUsage> disks, int thresholdPercent)
     {
-        _disks = disks;
+        var s = For(nasId);
+        s.Disks = disks;
         var fresh = new List<DiskUsage>();
         foreach (var d in disks)
         {
             var percent = d.Fraction * 100;
-            if (percent >= thresholdPercent) { if (_notified.Add(d.Mount)) fresh.Add(d); }
-            else if (percent < thresholdPercent - RearmPoints) _notified.Remove(d.Mount);
+            if (percent >= thresholdPercent) { if (s.Notified.Add(d.Mount)) fresh.Add(d); }
+            else if (percent < thresholdPercent - RearmPoints) s.Notified.Remove(d.Mount);
         }
         return fresh;
     }
 
-    /// <summary>The filesystems at or over the threshold in the last reading, for the popup's banner.</summary>
-    public IReadOnlyList<DiskUsage> Full(int thresholdPercent) => _disks.Where(d => d.Fraction * 100 >= thresholdPercent).ToList();
+    /// <summary>The filesystems at or over the threshold in the NAS's last reading, for the popup's banner.</summary>
+    public IReadOnlyList<DiskUsage> Full(string nasId, int thresholdPercent) =>
+        _byNas.TryGetValue(nasId, out var s) ? s.Disks.Where(d => d.Fraction * 100 >= thresholdPercent).ToList() : [];
+
+    /// <summary>Drops what is known about a NAS, for one set up again (it may be another box now) or removed.</summary>
+    public void Forget(string nasId) => _byNas.Remove(nasId);
 }
 
 /// <summary>

@@ -114,7 +114,7 @@ internal sealed class SettingsForm : Form
         var s = _app.Settings;
         var status = new Label
         {
-            Text = s.IsConfigured ? $"Connected to {s.SshDestination.Trim()} ({NasPreset.For(s.NasType).Name.Split(" (")[0]})" : "Not set up yet",
+            Text = s.IsConfigured ? $"Connected to {s.Primary.SshDestination.Trim()} ({NasPreset.For(s.Primary.NasType).Name.Split(" (")[0]})" : "Not set up yet",
             AutoSize = true,
             UseMnemonic = false,
             Anchor = AnchorStyles.Left,
@@ -258,15 +258,16 @@ internal sealed class SettingsForm : Form
     private void LoadValues()
     {
         var s = _app.Settings;
-        _destination.Text = s.SshDestination;
-        _destination.PlaceholderText = NasPreset.For(s.NasType).ExampleDestination;
-        _lanHost.Text = s.LanHost;
-        _remoteHost.Text = s.RemoteHost;
-        _mode.SelectedIndex = s.AgentMode == AgentMode.Inline ? 0 : 1;
-        _agentPath.Text = s.AgentPath;
-        _agentPath.Enabled = s.AgentMode == AgentMode.Installed;
-        _sudo.Checked = s.UseSudo;
-        _sshExe.Text = s.SshExecutable;
+        var nas = s.Primary;
+        _destination.Text = nas.SshDestination;
+        _destination.PlaceholderText = NasPreset.For(nas.NasType).ExampleDestination;
+        _lanHost.Text = nas.LanHost;
+        _remoteHost.Text = nas.RemoteHost;
+        _mode.SelectedIndex = nas.AgentMode == AgentMode.Inline ? 0 : 1;
+        _agentPath.Text = nas.AgentPath;
+        _agentPath.Enabled = nas.AgentMode == AgentMode.Installed;
+        _sudo.Checked = nas.UseSudo;
+        _sshExe.Text = nas.SshExecutable;
         _autoRefresh.Checked = s.AutoRefreshEnabled;
         _interval.Value = (decimal)Math.Clamp(s.RefreshIntervalSeconds, 10, 3600);
         _hotkey.Text = s.Hotkey;
@@ -289,11 +290,11 @@ internal sealed class SettingsForm : Form
         foreach (var name in _app.Store.HiddenContainerNames) _hidden.Items.Add(name);
     }
 
-    private AppSettings Candidate()
+    private NasProfile Candidate()
     {
-        var c = new AppSettings
+        var c = new NasProfile
         {
-            NasType = _app.Settings.NasType, // the wizard's to change
+            NasType = _app.Settings.Primary.NasType, // the wizard's to change
             SshDestination = _destination.Text.Trim(),
             LanHost = _lanHost.Text.Trim(),
             RemoteHost = _remoteHost.Text.Trim(),
@@ -337,14 +338,15 @@ internal sealed class SettingsForm : Form
     {
         var s = _app.Settings;
         var c = Candidate();
-        s.NasType = c.NasType;
-        s.SshDestination = c.SshDestination;
-        s.LanHost = c.LanHost;
-        s.RemoteHost = c.RemoteHost;
-        s.AgentMode = c.AgentMode;
-        s.AgentPath = c.AgentPath;
-        s.UseSudo = c.UseSudo;
-        s.SshExecutable = c.SshExecutable;
+        var nas = s.Primary;
+        nas.SshDestination = c.SshDestination;
+        nas.LanHost = c.LanHost;
+        nas.RemoteHost = c.RemoteHost;
+        nas.AgentMode = c.AgentMode;
+        nas.AgentPath = c.AgentPath;
+        nas.UseSudo = c.UseSudo;
+        nas.SshExecutable = c.SshExecutable;
+        if (nas.Name.Trim().Length == 0) nas.Name = nas.EffectiveLanHost;
         s.AutoRefreshEnabled = _autoRefresh.Checked;
         s.RefreshIntervalSeconds = (double)_interval.Value;
         s.Hotkey = _hotkey.Text.Trim();

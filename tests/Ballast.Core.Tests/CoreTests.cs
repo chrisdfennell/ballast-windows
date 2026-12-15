@@ -174,20 +174,43 @@ public class StatsAndDiskTests
     {
         var watch = new DiskWatch();
         var t = DateTimeOffset.Now;
-        Assert.True(watch.TryBegin(t));
-        Assert.False(watch.TryBegin(t.AddMinutes(14)));
-        Assert.True(watch.TryBegin(t.AddMinutes(15)));
+        Assert.True(watch.TryBegin("a", t));
+        Assert.False(watch.TryBegin("a", t.AddMinutes(14)));
+        Assert.True(watch.TryBegin("a", t.AddMinutes(15)));
 
-        IReadOnlyList<DiskUsage> At(int percent) => [new DiskUsage("/share", 100, percent), new DiskUsage("/other", 100, 10)];
-        Assert.Equal("/share", Assert.Single(watch.Update(At(93), 90)).Mount);
-        Assert.Equal("/share", Assert.Single(watch.Full(90)).Mount);
-        Assert.Empty(watch.Update(At(93), 90)); // one notification per mount
-        Assert.Empty(watch.Update(At(88), 90)); // below the threshold, not yet 5 points below
-        Assert.Empty(watch.Full(90));
-        Assert.Empty(watch.Update(At(91), 90));
-        Assert.Empty(watch.Update(At(84), 90)); // re-armed
-        Assert.Single(watch.Update(At(90), 90)); // at the threshold counts
-        Assert.Single(watch.Full(85)); // a new threshold applies to what was last read
+        Assert.Equal("/share", Assert.Single(watch.Update("a", At(93), 90)).Mount);
+        Assert.Equal("/share", Assert.Single(watch.Full("a", 90)).Mount);
+        Assert.Empty(watch.Update("a", At(93), 90)); // one notification per mount
+        Assert.Empty(watch.Update("a", At(88), 90)); // below the threshold, not yet 5 points below
+        Assert.Empty(watch.Full("a", 90));
+        Assert.Empty(watch.Update("a", At(91), 90));
+        Assert.Empty(watch.Update("a", At(84), 90)); // re-armed
+        Assert.Single(watch.Update("a", At(90), 90)); // at the threshold counts
+        Assert.Single(watch.Full("a", 85)); // a new threshold applies to what was last read
+    }
+
+    static IReadOnlyList<DiskUsage> At(int percent) => [new DiskUsage("/share", 100, percent), new DiskUsage("/other", 100, 10)];
+
+    // Each NAS has its own clock, last reading and notified mounts: /share on one NAS is not /share on another.
+    [Fact]
+    public void DiskWatchKeepsEachNasApart()
+    {
+        var watch = new DiskWatch();
+        var t = DateTimeOffset.Now;
+        Assert.True(watch.TryBegin("a", t));
+        Assert.True(watch.TryBegin("b", t.AddMinutes(1)));
+        Assert.Single(watch.Update("a", At(95), 90));
+
+        Assert.Empty(watch.Full("b", 90));
+        Assert.Single(watch.Update("b", At(95), 90)); // not already notified for a
+        Assert.Empty(watch.Update("b", At(10), 90));
+        Assert.Single(watch.Full("a", 90));
+
+        // Set up again (maybe pointing at another NAS): nothing carries over.
+        watch.Forget("a");
+        Assert.Empty(watch.Full("a", 90));
+        Assert.True(watch.TryBegin("a", t.AddMinutes(2)));
+        Assert.Single(watch.Update("a", At(95), 90));
     }
 
     [Fact]
@@ -389,7 +412,7 @@ public class SshArgumentTests
     public void EveryNasTypeHasAPreset()
     {
         foreach (var t in Enum.GetValues<NasType>()) Assert.Equal(t, NasPreset.For(t).Type);
-        var s = new AppSettings();
+        var s = new NasProfile();
         NasPreset.For(NasType.Qnap).ApplyTo(s);
         Assert.Equal(AgentMode.Inline, s.AgentMode);
         Assert.False(s.UseSudo);
@@ -403,7 +426,7 @@ public class SshArgumentTests
     [InlineData("ssh://admin@192.168.1.20:2222", "192.168.1.20")]
     [InlineData("ssh://admin@[fd00::5]:2222", "[fd00::5]")]
     public void LinksUseTheHostOfTheDestination(string destination, string host) =>
-        Assert.Equal(host, new AppSettings { SshDestination = destination }.EffectiveLanHost);
+        Assert.Equal(host, new NasProfile { SshDestination = destination }.EffectiveLanHost);
 }
 
 public class DowntimeTests
@@ -464,6 +487,50 @@ public class StoreTests
         // The refresh starts an update check in the background; let it finish.
         for (var i = 0; i < 100 && (store.IsCheckingForUpdates || store.LastUpdateCheck is null); i++) await Task.Delay(50);
         Assert.True(store.AvailableUpdateCount >= 2, $"updates: {store.AvailableUpdateCount}");
+    }
+
+    /// <summary>A NAS that doesn't answer.</summary>
+    private sealed class DownSource : IContainerSource
+    {
+        private static Task<T> Down<T>() => Task.FromException<T>(new BallastException(BallastErrorKind.HostUnreachable, "no route to host"));
+        public Task<AgentListOutput> FetchAsync() => Down<AgentListOutput>();
+        public Task<AgentCheck> CheckAsync() => Down<AgentCheck>();
+        public Task<Dictionary<string, ContainerImage>> ImagesAsync() => Down<Dictionary<string, ContainerImage>>();
+        public Task<IReadOnlyList<LogLine>> LogsAsync(string container) => Down<IReadOnlyList<LogLine>>();
+        public Task<Dictionary<string, ContainerStats>> StatsAsync() => Down<Dictionary<string, ContainerStats>>();
+        public Task<IReadOnlyList<DiskUsage>> DiskAsync() => Down<IReadOnlyList<DiskUsage>>();
+        public Task PerformAsync(ContainerAction action, string container) => Down<bool>();
+    }
+
+    // Review focus 5: one store per NAS, so one NAS being down shows only in its own store.
+    [Fact]
+    public async Task OneNasDownLeavesTheOtherAlone()
+    {
+        var down = new NasProfile { Name = "Old", SshDestination = "admin@old" };
+        var up = new NasProfile { Name = "New", SshDestination = "admin@new" };
+        var settings = new AppSettings { Nases = [down, up], NotifyOnUnexpectedExit = true };
+        IContainerSource Source(NasProfile p) => p == down ? new DownSource() : new DemoContainerSource();
+        var downStore = new ContainerStore(settings, Source, new NoProbe(), profile: down);
+        var upStore = new ContainerStore(settings, Source, new NoProbe(), profile: up);
+
+        await Task.WhenAll(downStore.RefreshAsync(), upStore.RefreshAsync());
+
+        Assert.Equal(BallastErrorKind.HostUnreachable, downStore.LastError?.Kind);
+        Assert.Empty(downStore.Containers);
+        Assert.Null(upStore.LastError);
+        Assert.Equal(10, upStore.Containers.Count);
+        Assert.True(upStore.DataIsFresh);
+
+        // Hiding and muting are per NAS, by "<id>/<name>".
+        var plex = upStore.Containers.First(c => c.Name == "plex");
+        upStore.Hide(plex);
+        upStore.Mute(plex);
+        Assert.Contains($"{up.Id}/plex", settings.HiddenContainers);
+        Assert.Equal(["plex"], upStore.HiddenContainerNames);
+        Assert.True(upStore.IsMuted("plex"));
+        Assert.Empty(downStore.HiddenContainerNames);
+        Assert.False(downStore.IsMuted("plex"));
+        Assert.DoesNotContain(plex, upStore.VisibleContainers);
     }
 
     [Fact]

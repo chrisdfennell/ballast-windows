@@ -465,7 +465,7 @@ internal sealed class ContainerList : Control
         copy.DropDownItems.Add("Container ID", null, (_, _) => Copy(c.Id));
         menu.Items.Add(copy);
 
-        var muted = _app.Settings.MutedContainers.Contains(c.Name);
+        var muted = store.IsMuted(c.Name);
         if (_app.Settings.NotifyOnUnexpectedExit)
             menu.Items.Add(muted ? "Notify me when it stops" : "Don't notify me about this one", null, (_, _) =>
             {

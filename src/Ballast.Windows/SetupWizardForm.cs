@@ -291,7 +291,7 @@ internal sealed class SetupWizardForm : Form
             {
                 Text = preset.Name,
                 Tag = preset.Type,
-                Checked = preset.Type == _app.Settings.NasType,
+                Checked = preset.Type == _app.Settings.Primary.NasType,
                 AutoSize = true,
                 UseMnemonic = false,
                 Font = new Font(Font.FontFamily, 10.5f),
@@ -346,7 +346,7 @@ internal sealed class SetupWizardForm : Form
         var page = Page(Words("The account you sign in to the NAS with. Ballast uses the password once, for this setup, and doesn't keep it."));
 
         var settings = _app.Settings;
-        if (Parts(settings.SshDestination) is { } now)
+        if (Parts(settings.Primary.SshDestination) is { } now)
         {
             (_host.Text, _user.Text, _port.Text) = (now.Host, now.User, now.Port.ToString());
             _otherPortShown = now.Port != 22;
@@ -620,11 +620,11 @@ internal sealed class SetupWizardForm : Form
         ShowPage(Running);
         try
         {
-            var result = await runner.RunAsync(request, _app.Settings, cts.Token);
+            var result = await runner.RunAsync(request, _app.Settings.Primary, cts.Token);
             if (runner != _runner) return; // left or closed while it ran
             EndRun();
-            _app.SetupFinished(result.Settings);
-            _connected.Text = $"Connected to {_app.Settings.SshDestination}.";
+            _app.SetupFinished(result.Profile);
+            _connected.Text = $"Connected to {_app.Settings.Primary.SshDestination}.";
             _phase = Phase.Succeeded;
         }
         catch (SetupException e)

@@ -45,7 +45,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     /// <summary>CPU and memory by container id, read only while the popup is open.</summary>
     public IReadOnlyDictionary<string, ContainerStats> Stats { get; private set; } = new Dictionary<string, ContainerStats>();
     /// <summary>NAS filesystems at or over the warning threshold, from the last disk check.</summary>
-    public IReadOnlyList<DiskUsage> FullDisks => _diskWatch.Full(DiskThreshold);
+    public IReadOnlyList<DiskUsage> FullDisks => _diskWatch.Full(Settings.Primary.Id, DiskThreshold);
     private int DiskThreshold => Math.Clamp(Settings.DiskWarningPercent, 50, 99);
 
     public TrayApp(bool demo)
@@ -56,7 +56,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         var dir = AppSettings.DefaultDirectory(demo);
         Settings = AppSettings.Load(Path.Combine(dir, "settings.json"));
         // The demo's containers need no connection, but its links and its first setup run want an address to show.
-        if (demo && !Settings.IsConfigured) Settings.SshDestination = "demo@nas.local";
+        if (demo && !Settings.IsConfigured) Settings.Primary.SshDestination = "demo@nas.local";
 
         IImageRegistry registry;
         if (demo) registry = new DemoImageRegistry();
@@ -71,7 +71,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             demo ? _ => new DemoContainerSource() : ContainerStore.SshSourceFor,
             historyStore: demo
                 ? new InMemoryDowntimeHistoryStore(DemoHistory.Events(DateTimeOffset.Now))
-                : new FileDowntimeHistoryStore(Path.Combine(dir, "history.json")),
+                : new FileDowntimeHistoryStore(Path.Combine(dir, Settings.Primary.HistoryFileName)),
             notifier: this,
             registry: registry,
             requiresSshConfiguration: !demo);
@@ -242,9 +242,9 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         try
         {
             await FetchStatsAsync();
-            if (!_diskWatch.TryBegin(DateTimeOffset.Now)) return;
+            if (!_diskWatch.TryBegin(Settings.Primary.Id, DateTimeOffset.Now)) return;
             if (await _quiet.RunAsync(Store.DiskAsync) is not { } disks || _quitting) return;
-            foreach (var full in _diskWatch.Update(disks, DiskThreshold)) NotifyDiskFull(full);
+            foreach (var full in _diskWatch.Update(Settings.Primary.Id, disks, DiskThreshold)) NotifyDiskFull(full);
             _popup?.Render();
         }
         catch (Exception e)
@@ -407,14 +407,18 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     }
 
     /// <summary>Called by the setup wizard once its check passed: keeps the connection it set up.</summary>
-    public void SetupFinished(AppSettings found)
+    public void SetupFinished(NasProfile found)
     {
-        Settings.NasType = found.NasType;
-        Settings.SshDestination = found.SshDestination;
-        Settings.AgentMode = found.AgentMode;
-        Settings.AgentPath = found.AgentPath;
-        Settings.UseSudo = found.UseSudo;
-        Settings.ReachabilityPort = found.ReachabilityPort;
+        // Into the first NAS in place (same id): the store holds that object.
+        var nas = Settings.Primary;
+        nas.Name = found.Name;
+        nas.NasType = found.NasType;
+        nas.SshDestination = found.SshDestination;
+        nas.AgentMode = found.AgentMode;
+        nas.AgentPath = found.AgentPath;
+        nas.UseSudo = found.UseSudo;
+        nas.ReachabilityPort = found.ReachabilityPort;
+        _diskWatch.Forget(nas.Id); // it may be another NAS now
         Settings.HasCompletedOnboarding = true;
         Settings.Save();
         // An open Settings window still shows the old connection, and its Save would put that back.
@@ -470,7 +474,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             MessageBox.Show("Demo mode has no NAS to open a shell on.", "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        var destination = Settings.SshDestination.Trim();
+        var destination = Settings.Primary.SshDestination.Trim();
         if (_docker?.Destination != destination)
         {
             if (_openingShell) return; // a second click while the first one asks the NAS
@@ -490,9 +494,9 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         }
         try
         {
-            var ssh = string.IsNullOrWhiteSpace(Settings.SshExecutable) ? SshContainerSource.DefaultSshExecutable() : Settings.SshExecutable.Trim();
+            var ssh = string.IsNullOrWhiteSpace(Settings.Primary.SshExecutable) ? SshContainerSource.DefaultSshExecutable() : Settings.Primary.SshExecutable.Trim();
             var terminal = WindowsTerminal();
-            var (file, args) = ShellCommand.Build(ssh, destination, SshContainerSource.IdentityFiles(), Settings.UseSudo,
+            var (file, args) = ShellCommand.Build(ssh, destination, SshContainerSource.IdentityFiles(), Settings.Primary.UseSudo,
                 _docker.Value.DockerPath, c.Name, terminal);
             // Shell execute, so plain ssh gets a console window of its own; through cmd, so a failure stays readable.
             var keepOpen = terminal is null ? ShellCommand.KeepOpenCommandLine(file, args) : null;
@@ -523,7 +527,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     /// <summary>Projects with a batch running, by NAS and project, so their header menu stays disabled for the whole batch.</summary>
     private readonly HashSet<string> _busyProjects = [];
-    private string ProjectKey(string project) => $"{Settings.SshDestination.Trim()}\n{project}";
+    private string ProjectKey(string project) => $"{Settings.Primary.SshDestination.Trim()}\n{project}";
     public bool IsProjectBusy(string project) => _busyProjects.Contains(ProjectKey(project));
 
     /// <summary>
@@ -581,7 +585,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     public void Post(IReadOnlyList<DowntimeEvent> events)
     {
         if (!Settings.NotifyOnUnexpectedExit) return;
-        var wanted = events.Where(e => e.IsNotifiable && !Settings.MutedContainers.Contains(e.ContainerName)).ToList();
+        var wanted = events.Where(e => e.IsNotifiable && !Store.IsMuted(e.ContainerName)).ToList();
         if (wanted.Count == 0) return;
         NotifyStopped(wanted);
     }

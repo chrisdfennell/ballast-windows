@@ -1,5 +1,7 @@
 // Ballast for Windows — GPL-3.0. Ported from Ballast/Core/AppSettings.swift.
 
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -14,23 +16,8 @@ public enum ContainerSortOrder { Status, Name }
 /// </summary>
 public sealed class AppSettings
 {
-    /// <summary>ssh destination — user@host, or a Host alias from %USERPROFILE%\.ssh\config.</summary>
-    public string SshDestination { get; set; } = "";
-    /// <summary>Hostname used to build service URLs on the local network.</summary>
-    public string LanHost { get; set; } = "";
-    /// <summary>Hostname used when the LAN one doesn't answer — typically a Tailscale name.</summary>
-    public string RemoteHost { get; set; } = "";
-    public string AgentPath { get; set; } = SshContainerSource.DefaultAgentPath;
-    [JsonConverter(typeof(JsonStringEnumConverter<AgentMode>))]
-    public AgentMode AgentMode { get; set; } = AgentMode.Installed;
-    public bool UseSudo { get; set; } = true;
-    /// <summary>Which NAS this is; picks the defaults above and the setup help shown.</summary>
-    [JsonConverter(typeof(JsonStringEnumConverter<NasType>))]
-    public NasType NasType { get; set; } = NasType.Synology;
-    /// <summary>Blank means Windows' own OpenSSH client.</summary>
-    public string SshExecutable { get; set; } = "";
-    /// <summary>Port used only to test which hostname is reachable.</summary>
-    public int ReachabilityPort { get; set; } = 22;
+    /// <summary>The NASes Ballast watches. 1.1 kept a single one's fields at the top level; Load moves those here.</summary>
+    public List<NasProfile> Nases { get; set; } = [];
     public bool AutoRefreshEnabled { get; set; } = true;
     public double RefreshIntervalSeconds { get; set; } = 30;
     /// <summary>Global shortcut, e.g. "Ctrl+Alt+B". Empty means none.</summary>
@@ -40,9 +27,10 @@ public sealed class AppSettings
     public bool HideProjectNames { get; set; } = true;
     [JsonConverter(typeof(JsonStringEnumConverter<ContainerSortOrder>))]
     public ContainerSortOrder SortOrder { get; set; } = ContainerSortOrder.Status;
-    /// <summary>Hidden by name: an id changes every time a container is recreated.</summary>
+    /// <summary>Hidden by "&lt;NAS id&gt;/&lt;name&gt;" (<see cref="NasProfile.Key"/>), never by container id: that changes every time a container is recreated.</summary>
     public HashSet<string> HiddenContainers { get; set; } = [];
     public bool NotifyOnUnexpectedExit { get; set; }
+    /// <summary>Keyed like <see cref="HiddenContainers"/>.</summary>
     public HashSet<string> MutedContainers { get; set; } = [];
     /// <summary>One of the two settings that send anything off the local network.</summary>
     public bool ImageUpdateChecksEnabled { get; set; } = true;
@@ -59,22 +47,17 @@ public sealed class AppSettings
     public bool HasCompletedOnboarding { get; set; }
     public bool StartWithWindows { get; set; }
 
-    [JsonIgnore] public bool IsConfigured => SshDestination.Trim().Length > 0;
+    [JsonIgnore] public bool IsConfigured => Nases.Any(n => n.IsConfigured);
 
-    /// <summary>If only an ssh destination was given, derive the LAN hostname from it.</summary>
+    /// <summary>The first NAS, added blank when there is none yet.</summary>
+    // shortcut: the app shows one NAS until it has a section per NAS; then it uses Nases itself.
     [JsonIgnore]
-    public string EffectiveLanHost
+    public NasProfile Primary
     {
         get
         {
-            if (LanHost.Trim().Length > 0) return LanHost.Trim();
-            var destination = SshDestination.Trim();
-            // Setup saves ssh://user@host:port when SSH isn't on port 22. Links need the host alone.
-            if (destination.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase)
-                && Uri.TryCreate(destination, UriKind.Absolute, out var uri) && uri.Host.Length > 0)
-                return uri.Host;
-            var at = destination.LastIndexOf('@');
-            return at >= 0 ? destination[(at + 1)..] : destination;
+            if (Nases.Count == 0) Nases.Add(new NasProfile());
+            return Nases[0];
         }
     }
 
@@ -93,16 +76,51 @@ public sealed class AppSettings
         AppSettings settings;
         try
         {
-            settings = File.Exists(path)
-                ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), Options) ?? new AppSettings()
-                : new AppSettings();
+            if (File.Exists(path))
+            {
+                var json = File.ReadAllText(path);
+                settings = JsonSerializer.Deserialize<AppSettings>(json, Options) ?? new AppSettings();
+                // 1.1's connection fields sit at the top level under NasProfile's names. Nases, when there, wins.
+                if (settings.Nases.Count == 0 && JsonSerializer.Deserialize<NasProfile>(json, Options) is { IsConfigured: true } legacy)
+                    settings.Migrate(legacy, Path.GetDirectoryName(path) ?? "");
+            }
+            else settings = new AppSettings();
         }
         catch
         {
             settings = new AppSettings();
         }
+        // Bare names are from 1.1, when there was one NAS.
+        if (settings.Nases.Count > 0)
+        {
+            var first = settings.Nases[0];
+            settings.HiddenContainers = settings.HiddenContainers.Select(n => n.Contains('/') ? n : first.Key(n)).ToHashSet();
+            settings.MutedContainers = settings.MutedContainers.Select(n => n.Contains('/') ? n : first.Key(n)).ToHashSet();
+        }
         settings.FilePath = path;
         return settings;
+    }
+
+    /// <summary>
+    /// Makes 1.1's single NAS the first profile. Nothing is written here: the file takes the new shape at the next save.
+    /// Its history.json becomes that profile's history file, once.
+    /// </summary>
+    private void Migrate(NasProfile legacy, string directory)
+    {
+        // The same id at every load until that save, so the history renamed to it is found again.
+        legacy.Id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(legacy.SshDestination.Trim())).AsSpan(0, 16)).ToString("N");
+        legacy.Name = legacy.EffectiveLanHost;
+        Nases.Add(legacy);
+        try
+        {
+            var old = Path.Combine(directory, "history.json");
+            var mine = Path.Combine(directory, legacy.HistoryFileName);
+            if (File.Exists(old) && !File.Exists(mine)) File.Move(old, mine);
+        }
+        catch
+        {
+            // The history stays in history.json; a failed rename never costs the settings.
+        }
     }
 
     public void Save()

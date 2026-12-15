@@ -93,7 +93,7 @@ public sealed record NasPreset(
 
     public static NasPreset For(NasType type) => All.First(p => p.Type == type);
 
-    public void ApplyTo(AppSettings settings)
+    public void ApplyTo(NasProfile settings)
     {
         settings.NasType = Type;
         settings.AgentMode = Mode;

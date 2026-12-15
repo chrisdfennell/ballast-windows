@@ -166,7 +166,7 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 
 ## Privacy
 
-Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is two checks, each with its own switch under Settings > General:
+Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`: `settings.json`, with each NAS's connection in its list, and a `history-<id>.json` per NAS. Settings from 1.2 or earlier move into this layout the first time 1.3 starts, with your hidden and muted containers and the history. The only traffic beyond your network is two checks, each with its own switch under Settings > General:
 
 - the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest;
 - the new-version check, which asks GitHub (`api.github.com`) once a day for the latest Ballast for Windows release. It sends nothing but the request itself, with Ballast's version in the User-Agent.

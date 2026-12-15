@@ -17,8 +17,9 @@ public sealed class NullExitNotifier : IExitNotifier
 }
 
 /// <summary>
-/// The app's single source of truth: fetches, probes, assesses and holds the
-/// result for the UI. Not thread-safe by design — like the original's
+/// The app's single source of truth for one NAS: fetches, probes, assesses and holds the
+/// result for the UI. One store per NAS, so one that doesn't answer leaves the others alone.
+/// Not thread-safe by design — like the original's
 /// @MainActor store, every call is made from the UI thread, and awaits resume there.
 /// </summary>
 public sealed class ContainerStore
@@ -52,7 +53,8 @@ public sealed class ContainerStore
     public static readonly TimeSpan UpdateRetryInterval = TimeSpan.FromMinutes(15);
 
     private readonly AppSettings _settings;
-    private readonly Func<AppSettings, IContainerSource> _makeSource;
+    private readonly NasProfile _profile;
+    private readonly Func<NasProfile, IContainerSource> _makeSource;
     private readonly IServiceProbe _probe;
     private readonly IDowntimeHistoryStore _historyStore;
     private readonly IExitNotifier _notifier;
@@ -70,14 +72,16 @@ public sealed class ContainerStore
 
     public ContainerStore(
         AppSettings settings,
-        Func<AppSettings, IContainerSource> makeSource,
+        Func<NasProfile, IContainerSource> makeSource,
         IServiceProbe? probe = null,
         IDowntimeHistoryStore? historyStore = null,
         IExitNotifier? notifier = null,
         IImageRegistry? registry = null,
-        bool requiresSshConfiguration = true)
+        bool requiresSshConfiguration = true,
+        NasProfile? profile = null)
     {
         _settings = settings;
+        _profile = profile ?? settings.Primary;
         _makeSource = makeSource;
         _probe = probe ?? new ServiceProbe();
         _historyStore = historyStore ?? new InMemoryDowntimeHistoryStore();
@@ -87,7 +91,7 @@ public sealed class ContainerStore
         History = _historyStore.Load();
     }
 
-    public static IContainerSource SshSourceFor(AppSettings s) => new SshContainerSource
+    public static IContainerSource SshSourceFor(NasProfile s) => new SshContainerSource
     {
         Destination = s.SshDestination.Trim(),
         AgentPath = s.AgentPath.Trim(),
@@ -101,21 +105,30 @@ public sealed class ContainerStore
     // ---- Derived state ----
 
     public IEnumerable<Container> VisibleContainers =>
-        Containers.Where(c => !c.IsHidden && !_settings.HiddenContainers.Contains(c.Name));
+        Containers.Where(c => !c.IsHidden && !_settings.HiddenContainers.Contains(_profile.Key(c.Name)));
 
-    public IReadOnlyList<string> HiddenContainerNames => _settings.HiddenContainers.Order(StringComparer.CurrentCultureIgnoreCase).ToList();
+    public IReadOnlyList<string> HiddenContainerNames => Names(_settings.HiddenContainers);
 
-    public void Hide(Container c) { _settings.HiddenContainers.Add(c.Name); _settings.Save(); OnChanged(); }
-    public void Unhide(string name) { _settings.HiddenContainers.Remove(name); _settings.Save(); OnChanged(); }
+    public void Hide(Container c) { _settings.HiddenContainers.Add(_profile.Key(c.Name)); _settings.Save(); OnChanged(); }
+    public void Unhide(string name) { _settings.HiddenContainers.Remove(_profile.Key(name)); _settings.Save(); OnChanged(); }
+
+    /// <summary>This NAS's container names in a hidden or muted set.</summary>
+    private List<string> Names(HashSet<string> keys)
+    {
+        var prefix = _profile.Key("");
+        return keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).Select(k => k[prefix.Length..])
+            .Order(StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
 
     public IReadOnlyList<DowntimeEvent> EventsFor(string name) => History.Where(e => e.ContainerName == name).Reverse().ToList();
     public DowntimeEvent? LastExit(string name) => History.LastOrDefault(e => e.ContainerName == name && e.IsExit);
 
     public void ClearHistory() { _historyStore.Clear(); History = []; OnChanged(); }
 
-    public IReadOnlyList<string> MutedContainerNames => _settings.MutedContainers.Order(StringComparer.CurrentCultureIgnoreCase).ToList();
-    public void Mute(Container c) { _settings.MutedContainers.Add(c.Name); _settings.Save(); OnChanged(); }
-    public void Unmute(string name) { _settings.MutedContainers.Remove(name); _settings.Save(); OnChanged(); }
+    public IReadOnlyList<string> MutedContainerNames => Names(_settings.MutedContainers);
+    public bool IsMuted(string name) => _settings.MutedContainers.Contains(_profile.Key(name));
+    public void Mute(Container c) { _settings.MutedContainers.Add(_profile.Key(c.Name)); _settings.Save(); OnChanged(); }
+    public void Unmute(string name) { _settings.MutedContainers.Remove(_profile.Key(name)); _settings.Save(); OnChanged(); }
 
     public void SendTestNotification() => _notifier.Post([new DowntimeEvent
     {
@@ -184,7 +197,7 @@ public sealed class ContainerStore
     private async Task RunUpdateCheckAsync(bool askRegistries)
     {
         if (IsCheckingForUpdates) return;
-        if (!_settings.IsConfigured && _requiresSshConfiguration) return;
+        if (!_profile.IsConfigured && _requiresSshConfiguration) return;
         IsCheckingForUpdates = true;
         OnChanged();
         try
@@ -192,7 +205,7 @@ public sealed class ContainerStore
             Dictionary<string, ContainerImage> images;
             try
             {
-                images = await _makeSource(_settings).ImagesAsync();
+                images = await _makeSource(_profile).ImagesAsync();
                 UpdateCheckError = null;
             }
             catch (Exception e)
@@ -301,7 +314,7 @@ public sealed class ContainerStore
     public async Task RefreshAsync()
     {
         if (IsRefreshing) return;
-        if (!_settings.IsConfigured && _requiresSshConfiguration)
+        if (!_profile.IsConfigured && _requiresSshConfiguration)
         {
             LastError = new BallastException(BallastErrorKind.NotConfigured);
             DataIsFresh = false;
@@ -334,8 +347,8 @@ public sealed class ContainerStore
 
     private async Task PerformRefreshAsync()
     {
-        var source = _makeSource(_settings);
-        var resolver = new HostResolver(_settings.EffectiveLanHost, _settings.RemoteHost, _settings.ReachabilityPort);
+        var source = _makeSource(_profile);
+        var resolver = new HostResolver(_profile.EffectiveLanHost, _profile.RemoteHost, _profile.ReachabilityPort);
         var selectionTask = resolver.ResolveAsync();
 
         try
@@ -399,7 +412,7 @@ public sealed class ContainerStore
         string? error = null;
         try
         {
-            await _makeSource(_settings).PerformAsync(action, container.Id);
+            await _makeSource(_profile).PerformAsync(action, container.Id);
         }
         catch (BallastException e)
         {
@@ -438,15 +451,15 @@ public sealed class ContainerStore
     public void DismissActionError() { ActionError = null; OnChanged(); }
 
     /// <summary>A container's last log lines, by name, so a window follows it across a recreate.</summary>
-    public Task<IReadOnlyList<LogLine>> LogsAsync(string containerName) => _makeSource(_settings).LogsAsync(containerName);
+    public Task<IReadOnlyList<LogLine>> LogsAsync(string containerName) => _makeSource(_profile).LogsAsync(containerName);
 
-    public Task<Dictionary<string, ContainerStats>> StatsAsync() => _makeSource(_settings).StatsAsync();
-    public Task<IReadOnlyList<DiskUsage>> DiskAsync() => _makeSource(_settings).DiskAsync();
+    public Task<Dictionary<string, ContainerStats>> StatsAsync() => _makeSource(_profile).StatsAsync();
+    public Task<IReadOnlyList<DiskUsage>> DiskAsync() => _makeSource(_profile).DiskAsync();
 
     /// <summary>Runs the agent's check, for the Settings "Test connection" button.</summary>
-    public async Task<(AgentCheck? Check, BallastException? Error)> TestConnectionAsync(AppSettings? candidate = null)
+    public async Task<(AgentCheck? Check, BallastException? Error)> TestConnectionAsync(NasProfile? candidate = null)
     {
-        try { return (await _makeSource(candidate ?? _settings).CheckAsync(), null); }
+        try { return (await _makeSource(candidate ?? _profile).CheckAsync(), null); }
         catch (BallastException e) { return (null, e); }
         catch (Exception e) { return (null, new BallastException(BallastErrorKind.AgentFailed, e.Message, -1)); }
     }
@@ -470,12 +483,12 @@ public sealed class ContainerStore
 
         if (!_settings.NotifyOnUnexpectedExit) return [];
         var optedOut = fetched.Where(c => c.NotifyOptOut).Select(c => c.Name).ToHashSet();
-        return events.Where(e => e.IsNotifiable && !_settings.MutedContainers.Contains(e.ContainerName) && !optedOut.Contains(e.ContainerName)).ToList();
+        return events.Where(e => e.IsNotifiable && !IsMuted(e.ContainerName) && !optedOut.Contains(e.ContainerName)).ToList();
     }
 
     private void RecomputeEndpoints()
     {
-        var host = HostSelection?.Host ?? _settings.EffectiveLanHost;
+        var host = HostSelection?.Host ?? _profile.EffectiveLanHost;
         var byId = new Dictionary<string, Container>();
         foreach (var c in Containers) byId.TryAdd(c.Id, c);
 
