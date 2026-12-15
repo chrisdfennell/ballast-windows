@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ballast for Windows: your NAS's Docker containers, in the taskbar</title>
+<meta name="description" content="A free Windows tray app that shows which Docker containers on your NAS are up, and opens, restarts or stops any of them in a click. Synology, QNAP, Unraid, TrueNAS and more.">
+<meta property="og:title" content="Ballast for Windows">
+<meta property="og:description" content="Every container on your NAS, one click from the taskbar.">
+<meta property="og:image" content="https://getballast.win/img/hero.png">
+<meta name="theme-color" content="#0f1724">
+<link rel="icon" href="img/ballast.png">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Pick the theme before the first paint: a saved choice, else the system's.
+  (function () {
+    var t = localStorage.getItem("ballast-theme");
+    if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+</head>
+<body>
+
+<main>
+  <!-- The first screen is a desktop: wallpaper, headline, and the real popup open above the taskbar. -->
+  <section class="desktop" id="top" aria-labelledby="hero-title">
+    <div class="sea" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="hero">
+      <h1 id="hero-title">Every container on your NAS, one click from the taskbar.</h1>
+      <p class="lede">Ballast lives in the Windows tray and shows which Docker containers on your NAS are up. Open, restart or stop any of them without opening the NAS's web page.</p>
+      <div class="actions">
+        <a class="button primary" href="#download"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M3 13.5h10"/></svg>Download for Windows</a>
+        <a class="button" href="https://github.com/chrisdfennell/ballast-windows">Source on GitHub</a>
+      </div>
+      <p class="fine">Free and open source. Windows 10 and 11.</p>
+      <p class="try" id="try-hint">The list on the right is live: hover a row to restart or stop it. It's the same popup the app opens from the tray.</p>
+    </div>
+  </section>
+
+  <section class="band" id="how" aria-labelledby="how-title">
+    <div class="wrap split">
+      <div>
+        <h2 id="how-title">Ballast checks in every 30 seconds.</h2>
+        <p>It signs in to your NAS with its own SSH key, runs a short script that asks Docker what's running, and hangs up. Nothing keeps running on the NAS between checks, and Docker's socket never goes on the network.</p>
+      </div>
+      <figure class="link" aria-label="Your PC checks the NAS over SSH every 30 seconds">
+        <div class="node win">
+          <div class="titlebar"><img src="img/ballast.png" alt=""> Ballast <span class="dots"><i></i><i></i><i></i></span></div>
+          <div class="node-body"><span class="led ok"></span><span id="pc-line">9 running, 2 need attention</span></div>
+        </div>
+        <div class="wire" aria-hidden="true">
+          <span class="key">SSH</span>
+          <span class="pulse" id="pulse"></span>
+          <span class="count" id="count">next check in 30 s</span>
+        </div>
+        <div class="node nas">
+          <div class="titlebar">nas.local</div>
+          <div class="node-body"><span class="led" id="agent-led"></span><span id="agent-line">ballast-agent: not running</span></div>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="band alt" id="setup" aria-labelledby="setup-title">
+    <div class="wrap">
+      <h2 id="setup-title">Set up in about a minute.</h2>
+      <p class="intro">The first time you start Ballast, a setup wizard does the fiddly parts. Your NAS password is used once, to install Ballast's key, and is never saved.</p>
+      <div class="steps">
+        <ol role="tablist" aria-label="Setup steps">
+          <li><button role="tab" aria-selected="true" data-shot="setup-2"><b>Pick your NAS.</b> Synology, QNAP, Unraid, TrueNAS SCALE and five more.</button></li>
+          <li><button role="tab" aria-selected="false" data-shot="setup-3"><b>Get it ready.</b> A short checklist: SSH on, an account that may use it, the NAS's Docker app.</button></li>
+          <li><button role="tab" aria-selected="false" data-shot="setup-4"><b>Sign in once.</b> The address, your user name and the password.</button></li>
+          <li><button role="tab" aria-selected="false" data-shot="setup-6"><b>Ballast does the rest.</b> Its own SSH key, the agent where your NAS needs it, and a check that Docker answers.</button></li>
+          <li><button role="tab" aria-selected="false" data-shot="setup-7"><b>Done.</b> Your containers are one click away in the tray, or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd>.</button></li>
+        </ol>
+        <div class="shot" role="tabpanel">
+          <img id="setup-shot" src="https://raw.githubusercontent.com/chrisdfennell/ballast-windows/screenshots/setup-2.png" alt="The setup wizard" width="760" height="560">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <h2 id="features-title">Leave the NAS's web page closed.</h2>
+      <dl class="facts">
+        <div><dt>Start, stop and restart from the row.</dt>
+          <dd>Hover a container for Open and Restart. Right-click it for the rest: other ports, stop, copy the URL, hide it, mute it.</dd></div>
+        <div><dt>A dot on the tray icon when something's wrong.</dt>
+          <dd><span class="trays" aria-hidden="true"><span class="tray-ic"></span><span class="tray-ic amber"></span><span class="tray-ic red"></span></span>
+            Amber when a container is unhealthy or restarting, red when one that should be running is down. Real crashes get a notification; planned restarts don't.</dd></div>
+        <div><dt>A blue dot means a newer image.</dt>
+          <dd>Ballast checks whether a container's image has a newer release, but never pulls or updates anything itself. The <code>docker compose pull &amp;&amp; up -d</code> line is a right-click away.</dd></div>
+        <div><dt>See what happened at 3 a.m.</dt>
+          <dd>History keeps every crash, restart, stop and update per container, so a quiet night stays explainable.</dd></div>
+        <div><dt>Works with the NAS you have.</dt>
+          <dd><ul class="brands"><li>Synology</li><li>QNAP</li><li>Unraid</li><li>TrueNAS SCALE</li><li>OpenMediaVault</li><li>Asustor</li><li>TerraMaster</li><li>any Linux server</li></ul></dd></div>
+        <div><dt>Keyboard all the way.</dt>
+          <dd><kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>B</kbd> opens it from anywhere, <kbd>Ctrl</kbd>+<kbd>F</kbd> filters, arrows and <kbd>Enter</kbd> open a container, <kbd>Esc</kbd> closes.</dd></div>
+        <div><dt>Try it before you set anything up.</dt>
+          <dd>The <em>Ballast demo</em> shortcut opens ten sample containers with every status, and keeps its settings apart from the real ones.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="band deep" id="privacy" aria-labelledby="privacy-title">
+    <div class="wrap">
+      <h2 id="privacy-title">Your PC, your NAS, and nothing in between.</h2>
+      <ul class="promises">
+        <li><b>No account.</b> There's nothing to sign up for.</li>
+        <li><b>No tracking.</b> Ballast sends nothing about you or your containers anywhere.</li>
+        <li><b>No saved password.</b> Setup uses it once. After that Ballast signs in with its own key, kept in your user folder.</li>
+        <li><b>One outside call, and you can turn it off.</b> The image-update check asks Docker Hub or GHCR for the newest version of each image.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="band" id="download" aria-labelledby="download-title">
+    <div class="wrap">
+      <h2 id="download-title">Download Ballast for Windows<span id="version"></span></h2>
+      <div class="downloads">
+        <a class="dl" id="dl-setup" href="https://github.com/chrisdfennell/ballast-windows/releases/latest">
+          <b>Installer</b>
+          <span>Installs for your account only, with no admin prompt. Adds Start menu shortcuts and a normal uninstaller. Newer versions upgrade in place.</span>
+          <code id="name-setup">Ballast-Setup-x64.exe</code>
+        </a>
+        <a class="dl" id="dl-exe" href="https://github.com/chrisdfennell/ballast-windows/releases/latest">
+          <b>Just the app</b>
+          <span>One file, nothing to install. Put it anywhere and run it.</span>
+          <code id="name-exe">Ballast-x64.exe</code>
+        </a>
+      </div>
+      <p class="note"><b>Windows may say it protected your PC.</b> Ballast isn't code-signed yet, so SmartScreen warns the first time. Choose <em>More info</em>, then <em>Run anyway</em>. Checksums are on the release page.</p>
+      <p class="note">Needs Windows 10 (1809 or later) or 11, which include the OpenSSH client Ballast uses. Your NAS needs SSH turned on and Docker installed.</p>
+    </div>
+  </section>
+
+  <footer class="wrap">
+    <p>Ballast for Windows is a port of <a href="https://ballast.ing">Ballast for macOS</a> by Bryan Manio. Both are free software under the <a href="https://github.com/chrisdfennell/ballast-windows/blob/main/LICENSE">GNU GPL, version 3</a>. Made by <a href="https://github.com/chrisdfennell">Chris Fennell</a>.</p>
+  </footer>
+</main>
+
+<!-- The app's popup, as HTML with demo data. It opens from the tray icon, like the real one. -->
+<div class="popup" id="popup" role="dialog" aria-label="Ballast (demo)" hidden>
+  <div class="pop-head">
+    <div><b>Ballast</b> <span class="muted">(demo)</span><div class="muted small" id="pop-summary"></div></div>
+    <div class="pop-tools" aria-hidden="true">
+      <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v2.4h-2.4"/></svg>
+      <svg viewBox="0 0 16 16"><path d="M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.4h2.4M8 5v3l2 1.3"/></svg>
+      <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg>
+    </div>
+  </div>
+  <div class="pop-tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="running">Running <span id="n-running"></span></button>
+    <button role="tab" aria-selected="false" data-tab="stopped">Stopped <span id="n-stopped"></span></button>
+  </div>
+  <input class="pop-filter" id="pop-filter" type="search" placeholder="Filter (Ctrl+F)" aria-label="Filter containers">
+  <div class="pop-list" id="pop-list"></div>
+  <div class="pop-foot muted small" id="pop-foot">Updated just now · via nas.local</div>
+</div>
+
+<!-- The site's menu is a Windows taskbar, along the bottom where Windows keeps it. -->
+<nav class="taskbar" aria-label="Sections">
+  <a class="start" href="#top" aria-label="Back to the top"><img src="img/ballast.png" alt=""><span>Ballast</span></a>
+  <div class="apps">
+    <a href="#how" data-sec="how"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h3l1.5-3 3 6L11 8h3"/></svg><span>How it works</span></a>
+    <a href="#setup" data-sec="setup"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg><span>Setup</span></a>
+    <a href="#features" data-sec="features"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg><span>Features</span></a>
+    <a href="#privacy" data-sec="privacy"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg><span>Privacy</span></a>
+    <a href="#download" data-sec="download"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8M4.5 6.8 8 10.3l3.5-3.5M3 13.5h10"/></svg><span>Download</span></a>
+  </div>
+  <div class="tray">
+    <a href="https://github.com/chrisdfennell/ballast-windows" aria-label="Ballast on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true" class="fill"><path d="M8 .9a7.1 7.1 0 0 0-2.2 13.9c.4 0 .5-.2.5-.4v-1.3c-2 .4-2.4-.9-2.4-.9-.3-.8-.8-1-.8-1-.6-.5.1-.5.1-.5.7 0 1.1.7 1.1.7.6 1.1 1.7.8 2.1.6 0-.5.3-.8.5-1-1.6-.2-3.2-.8-3.2-3.5 0-.8.3-1.4.7-1.9 0-.2-.3-.9.1-1.9 0 0 .6-.2 2 .7a6.8 6.8 0 0 1 3.6 0c1.4-.9 2-.7 2-.7.4 1 .1 1.7.1 1.9.5.5.7 1.1.7 1.9 0 2.7-1.6 3.3-3.2 3.5.3.2.5.7.5 1.3v2c0 .2.1.5.5.4A7.1 7.1 0 0 0 8 .9z"/></svg></a>
+    <button id="theme" type="button" aria-label="Switch between light and dark"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.6A5.6 5.6 0 0 1 6.4 2.5a5.6 5.6 0 1 0 7.1 7.1z"/></svg></button>
+    <button id="tray-ballast" class="tray-ballast" type="button" aria-label="Open Ballast" aria-expanded="false" aria-controls="popup"><img src="img/ballast.png" alt=""><i class="tray-dot" aria-hidden="true"></i></button>
+    <span class="clock" aria-hidden="true"><span id="clock-time"></span><span id="clock-date"></span></span>
+  </div>
+</nav>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
