@@ -388,6 +388,75 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         form.Activate();
     }
 
+    /// <summary>The NAS's docker path, asked once per session per destination.</summary>
+    private (string Destination, string DockerPath)? _docker;
+
+    /// <summary>
+    /// The user's own interactive ssh into the container, in Windows Terminal when it is there.
+    /// Not an agent call: the agent never runs exec.
+    /// </summary>
+    public async Task OpenShellAsync(Container c)
+    {
+        _popup?.Hide();
+        if (Demo)
+        {
+            MessageBox.Show("Demo mode has no NAS to open a shell on.", "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var destination = Settings.SshDestination.Trim();
+        if (_docker?.Destination != destination)
+        {
+            var (check, error) = await Store.TestConnectionAsync();
+            if (check is null) { ShowShellError(error!); return; }
+            _docker = (destination, check.DockerPath);
+        }
+        try
+        {
+            var ssh = string.IsNullOrWhiteSpace(Settings.SshExecutable) ? SshContainerSource.DefaultSshExecutable() : Settings.SshExecutable.Trim();
+            var (file, args) = ShellCommand.Build(ssh, destination, SshContainerSource.IdentityFiles(), Settings.UseSudo,
+                _docker.Value.DockerPath, c.Name, WindowsTerminal());
+            // Shell execute, so plain ssh.exe gets a console window of its own.
+            var start = new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true };
+            foreach (var a in args) start.ArgumentList.Add(a);
+            System.Diagnostics.Process.Start(start);
+        }
+        catch (BallastException e) { ShowShellError(e); }
+        catch (Exception e)
+        {
+            Log.Write("Open a shell", e);
+            MessageBox.Show($"Couldn't start ssh.\n\nDetails: {e.Message}", "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    // Worded like Settings' Test connection.
+    private static void ShowShellError(BallastException e) =>
+        MessageBox.Show($"{e.Title}.\n{e.Hint}" + (string.IsNullOrWhiteSpace(e.Detail) ? "" : $"\n\nDetails: {e.Detail}"),
+            "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+    private static string? WindowsTerminal()
+    {
+        var wt = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "wt.exe");
+        return File.Exists(wt) ? wt : null;
+    }
+
+    /// <summary>
+    /// A whole compose project, one container after another through the same per-container action
+    /// (each row shows its own busy state); every failure in one message at the end.
+    /// </summary>
+    public async Task PerformAllAsync(ContainerAction action, IReadOnlyList<Container> containers)
+    {
+        var failures = new List<string>();
+        foreach (var c in containers)
+        {
+            if (Store.IsBusy(c)) continue; // already running an action of its own
+            await Store.PerformAsync(action, c);
+            if (Store.ActionError is { } error) failures.Add(error);
+        }
+        if (failures.Count == 0) return;
+        Store.DismissActionError(); // the banner holds only the last; the message has them all
+        MessageBox.Show(string.Join("\n", failures), "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
     /// <summary>Called by the Settings window after saving.</summary>
     public void SettingsChanged()
     {

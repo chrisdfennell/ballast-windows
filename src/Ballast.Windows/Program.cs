@@ -110,6 +110,22 @@ internal static class SmokeTest
                 }
             }));
 
+            steps.Enqueue(("project menu", () =>
+            {
+                // Built, never clicked: the smoke test runs no actions.
+                static string Items(ContextMenuStrip? m) => m is null ? "(none)" : string.Join(", ", m.Items.Cast<ToolStripItem>().Select(i => i.Text));
+                void Expect(IReadOnlyList<Container> group, string items)
+                {
+                    using var menu = ContainerList.ProjectMenu(app, group);
+                    if (Items(menu) != items) throw new InvalidOperationException($"Project menu was \"{Items(menu)}\", expected \"{items}\"");
+                }
+                var groups = app.Store.GroupsOf(app.Store.ActiveContainers);
+                var immich = groups.First(g => g.Name == "immich").Containers;
+                Expect(immich, "Restart all, Stop all…");
+                Expect(immich.Select(c => c with { State = DockerState.Exited }).ToList(), "Start all");
+                Expect(groups.First(g => g.Name == "Other").Containers, "(none)");
+            }));
+
             // The setup wizard. Its first pages open directly. The rest only have something to show during
             // a run, so the demo NAS gets three, with the wizard's own main button pressed as a user would:
             // one with the password it refuses (back to Sign in), one with no Docker (the failure page), one
