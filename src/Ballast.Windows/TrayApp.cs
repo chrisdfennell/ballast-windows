@@ -54,6 +54,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _ = _ui.Handle; // a hidden window to marshal background signals onto the UI thread
 
         var dir = AppSettings.DefaultDirectory(demo);
+        AppSettings.ReportError = Log.Write;
         Settings = AppSettings.Load(Path.Combine(dir, "settings.json"));
         // The demo's containers need no connection, but its links and its first setup run want an address to show.
         if (demo && !Settings.IsConfigured) Settings.Primary.SshDestination = "demo@nas.local";
@@ -418,13 +419,16 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         nas.AgentPath = found.AgentPath;
         nas.UseSudo = found.UseSudo;
         nas.ReachabilityPort = found.ReachabilityPort;
-        _diskWatch.Forget(nas.Id); // it may be another NAS now
+        ForgetDisks(nas.Id); // it may be another NAS now
         Settings.HasCompletedOnboarding = true;
         Settings.Save();
         // An open Settings window still shows the old connection, and its Save would put that back.
         _settingsForm?.Close();
         SettingsChanged();
     }
+
+    /// <summary>Drops a NAS's disk readings and notified mounts, for a connection that now points elsewhere.</summary>
+    public void ForgetDisks(string nasId) => _diskWatch.Forget(nasId);
 
     public void ShowHistory()
     {

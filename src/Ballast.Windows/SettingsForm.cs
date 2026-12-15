@@ -339,6 +339,8 @@ internal sealed class SettingsForm : Form
         var s = _app.Settings;
         var c = Candidate();
         var nas = s.Primary;
+        // Another box now: its disks start from nothing, not from the old one's warnings.
+        if (nas.SshDestination.Trim() != c.SshDestination) _app.ForgetDisks(nas.Id);
         nas.SshDestination = c.SshDestination;
         nas.LanHost = c.LanHost;
         nas.RemoteHost = c.RemoteHost;

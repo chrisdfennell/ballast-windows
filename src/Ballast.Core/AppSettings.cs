@@ -63,6 +63,14 @@ public sealed class AppSettings
 
     [JsonIgnore] public string? FilePath { get; private set; }
 
+    /// <summary>Where Core reports what it shrugged off (a failed rename or copy); the app points it at its log.</summary>
+    public static Action<string, Exception> ReportError { get; set; } = (_, _) => { };
+
+    /// <summary>The file on disk still has 1.1/1.2's shape: the first save keeps a copy of it for going back.</summary>
+    private bool _legacyOnDisk;
+
+    public const string LegacyCopyName = "settings-1.2.json";
+
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
     public static string DefaultDirectory(bool demo = false)
@@ -82,7 +90,10 @@ public sealed class AppSettings
                 settings = JsonSerializer.Deserialize<AppSettings>(json, Options) ?? new AppSettings();
                 // 1.1's connection fields sit at the top level under NasProfile's names. Nases, when there, wins.
                 if (settings.Nases.Count == 0 && JsonSerializer.Deserialize<NasProfile>(json, Options) is { IsConfigured: true } legacy)
+                {
                     settings.Migrate(legacy, Path.GetDirectoryName(path) ?? "");
+                    settings._legacyOnDisk = true;
+                }
             }
             else settings = new AppSettings();
         }
@@ -117,9 +128,10 @@ public sealed class AppSettings
             var mine = Path.Combine(directory, legacy.HistoryFileName);
             if (File.Exists(old) && !File.Exists(mine)) File.Move(old, mine);
         }
-        catch
+        catch (Exception e)
         {
             // The history stays in history.json; a failed rename never costs the settings.
+            ReportError("Moving history.json to this NAS's history file", e);
         }
     }
 
@@ -129,11 +141,30 @@ public sealed class AppSettings
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            if (_legacyOnDisk) KeepLegacyCopy();
             File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
         }
         catch
         {
             // Settings that fail to save are kept in memory for this session.
+        }
+    }
+
+    /// <summary>
+    /// Ballast 1.2 can't read the list of NASes (and its own save would drop it), so before the first save in the
+    /// new shape the old file is kept as settings-1.2.json: renamed back to settings.json, 1.2 has its connection again.
+    /// </summary>
+    private void KeepLegacyCopy()
+    {
+        _legacyOnDisk = false;
+        try
+        {
+            var copy = Path.Combine(Path.GetDirectoryName(FilePath)!, LegacyCopyName);
+            if (!File.Exists(copy)) File.Copy(FilePath!, copy);
+        }
+        catch (Exception e)
+        {
+            ReportError($"Keeping the old settings as {LegacyCopyName}", e);
         }
     }
 }

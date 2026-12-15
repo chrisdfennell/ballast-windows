@@ -78,6 +78,36 @@ public sealed class NasProfileTests : IDisposable
         Assert.Equal([$"{id}/plex", $"{id}/watchtower"], again.HiddenContainers.Order());
     }
 
+    // Ballast 1.2 can't read the new shape, so the first save keeps the old file for going back.
+    [Fact]
+    public void FirstSaveKeepsTheOldFileForGoingBack()
+    {
+        var original = File.ReadAllBytes(SettingsPath);
+        var copy = Path.Combine(_dir, AppSettings.LegacyCopyName);
+        var s = AppSettings.Load(SettingsPath);
+        Assert.False(File.Exists(copy)); // loading writes nothing
+
+        s.Save();
+        Assert.Equal(original, File.ReadAllBytes(copy));
+        Assert.NotEqual(original, File.ReadAllBytes(SettingsPath));
+
+        // Later saves, in this run or the next, leave it alone.
+        File.WriteAllText(copy, "kept");
+        s.Hotkey = "Ctrl+Alt+K";
+        s.Save();
+        AppSettings.Load(SettingsPath).Save();
+        Assert.Equal("kept", File.ReadAllText(copy));
+    }
+
+    [Fact]
+    public void AnExistingOldCopyIsNeverOverwritten()
+    {
+        var copy = Path.Combine(_dir, AppSettings.LegacyCopyName);
+        File.WriteAllText(copy, "from an earlier upgrade");
+        AppSettings.Load(SettingsPath).Save();
+        Assert.Equal("from an earlier upgrade", File.ReadAllText(copy));
+    }
+
     // A file with both shapes (say, 1.1 run once more after 1.3 saved): the list wins.
     [Fact]
     public void NasesWinOverTopLevelFields()
