@@ -5,11 +5,6 @@
 <h1 align="center">Ballast for Windows</h1>
 
 <p align="center">
-  <b>Docker containers on your NAS, one click from the Windows tray.</b><br>
-  What's running, what's healthy, what stopped, which images have updates, and start, stop, restart or open any of them without leaving your desk.
-</p>
-
-<p align="center">
   <a href="https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml"><img src="https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml/badge.svg" alt="Build"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2f6fd6" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/.NET-8-512bd4" alt=".NET 8">
@@ -25,7 +20,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup.png" alt="The Ballast popup: containers grouped by project, each with its status, ports and update badge" width="360"></picture>
+  <a href="https://github.com/chrisdfennell/ballast-windows/releases/latest"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png"><img src="docs/images/hero.png" alt="Every container on your NAS, one click from the taskbar. The Ballast popup open above the Windows taskbar, listing containers by project with their status" width="100%"></picture></a>
 </p>
 
 Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), the macOS menu bar app by Bryan Manio. It keeps the original's design: nothing runs on your PC but a tray app, and nothing runs on the NAS but a short POSIX shell script that Docker answers through, reached over your own SSH key. Like the original it is free software under the GNU GPL, version 3 (see `LICENSE`).
