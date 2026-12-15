@@ -6,7 +6,7 @@
   -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -31,6 +31,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Ballast.Core\Ballast.Core.csproj" />
+    <!-- Notifications with buttons; needs the Windows 10 1809 TFM above, the installer's minimum anyway. -->
+    <PackageReference Include="Microsoft.Toolkit.Uwp.Notifications" Version="7.1.3" />
     <EmbeddedResource Include="ballast.ico" LogicalName="Ballast.Windows.ballast.ico" />
   </ItemGroup>
 </Project>

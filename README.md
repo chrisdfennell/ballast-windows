@@ -33,6 +33,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 - **A shell in any running container**, in Windows Terminal, over your own SSH key.
 - **Image updates** flagged per container, with the `docker compose pull && up -d` line ready to copy.
 - **History** of crashes, restarts, stops and updates, and a tray dot that turns amber or red when something isn't healthy.
+- **A Windows notification when a container crashes**, with **Restart** and **Logs** buttons on it.
 - **Works with most NAS brands**: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster and plain Linux.
 - **A setup wizard** that does the SSH key, the agent and the checks for you. Your NAS password is used once and never saved.
 - **Tells you when a new Ballast is out**: it asks GitHub once a day and puts a download link in the popup and the tray menu.
@@ -66,7 +67,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 
 From the [latest release](https://github.com/chrisdfennell/ballast-windows/releases/latest), take either:
 
-- **`Ballast-Setup-<version>-x64.exe`**: the installer. It installs for your Windows account only (no admin prompt), into `%LOCALAPPDATA%\Programs\Ballast`, adds Start menu shortcuts for Ballast and its demo, and has a normal uninstaller under Settings > Apps. Running a newer installer upgrades in place and keeps your settings.
+- **`Ballast-Setup-<version>-x64.exe`**: the installer. It installs for your Windows account only (no admin prompt), into `%LOCALAPPDATA%\Programs\Ballast`, adds Start menu shortcuts for Ballast and its demo, and has a normal uninstaller under Settings > Apps, which also clears Ballast's notifications. Running a newer installer upgrades in place and keeps your settings.
 - **`Ballast-<version>-x64.exe`**: the same app as one file. Nothing to install and no .NET needed; put it anywhere and run it.
 
 `SHA256SUMS.txt` lists the checksums of both.
@@ -146,6 +147,7 @@ What the wizard does differently for each NAS, and what it can't do for you:
 - **Open a shell** (row menu, running containers) opens a new Windows Terminal tab (or, if Windows Terminal isn't installed, an ssh window that stays open after an error so you can read it) with `docker exec -it` into the container, bash if it has it, otherwise sh. It is your own SSH session with your own key, not the agent: when Ballast uses sudo, sudo may ask for your password there.
 - **Right-click a project's header** (shown when containers are grouped by Compose project) for *Restart all* and *Stop all…* on the Running tab, or *Start all* on the Stopped tab. They act on that project's containers shown under the header, so a filter you typed narrows them too, and hidden containers are never touched. The containers go one after another, each row showing its progress, and anything that failed is listed in one message at the end.
 - The tray icon gets an amber or red dot when something that should be running isn't healthy.
+- When a container stops unexpectedly, a Windows notification says which one and why. **Restart** and **Logs** on the notification act on that container; clicking the notification itself opens the list. Several at once share one notification with *Open Ballast*, and the one for a new version of Ballast has **Download**. Turn them off under *Settings > General*, or for one container with *Don't notify me about this one* in its row menu.
 
 ### Container labels
 
@@ -153,7 +155,7 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 
 ## What's different from the Mac version
 
-- Tray icon and popup window instead of a menu bar item and popover; balloon notifications instead of macOS notifications; Ctrl+Alt+B instead of ⌥⌘B.
+- Tray icon and popup window instead of a menu bar item and popover; Windows notifications, with Restart and Logs buttons, instead of macOS notifications; Ctrl+Alt+B instead of ⌥⌘B.
 - Works with more than Synology: the agent finds Docker on QNAP, Asustor, Unraid, TrueNAS SCALE, OpenMediaVault and plain Linux, and the new Inline mode needs nothing installed, for systems that wipe `/usr/local/bin` at reboot.
 - Windows' OpenSSH can't share one connection between commands, so every refresh opens a new SSH connection. It's quick on a LAN; if you notice it on a slow link, raise the refresh interval.
 - Setup is a wizard in the app that asks for the NAS password once; the PowerShell scripts are still there for the command line.
@@ -171,7 +173,7 @@ Ballast stores no passwords: the setup wizard uses your NAS password once and fo
 Every push and pull request runs the [Build](.github/workflows/build.yml) workflow on GitHub:
 
 1. On Linux: checks the NAS scripts with `sh -n` and runs the unit tests, which run the real agent script against a fake Docker.
-2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab and History, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
+2. On Windows: checks that the PowerShell setup scripts parse in Windows PowerShell 5.1, builds the single-file `Ballast.exe`, starts it with `--smoke-test` (demo data; it opens the popup, every Settings tab, History, a logs window and the setup wizard, shows each kind of notification, then quits), builds the installer with Inno Setup, then installs and uninstalls it silently.
 3. The exe, the installer and the checksums are kept with each run under *Actions*.
 
 Screenshots are only taken when you start a build by hand (*Actions* > *Build* > *Run workflow*) or push a release tag. That run also saves each window in light and dark mode and puts the pictures on the `screenshots` branch, which the README shows.

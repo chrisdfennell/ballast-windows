@@ -8,6 +8,13 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // The uninstaller's: Ballast's notifications and their Windows registration go too.
+        if (args.Any(a => a.Equals("--cleanup-notifications", StringComparison.OrdinalIgnoreCase)))
+        {
+            Notifier.Cleanup();
+            return;
+        }
+
         var smoke = args.Any(a => a.Equals("--smoke-test", StringComparison.OrdinalIgnoreCase));
         var demo = smoke || args.Any(a => a.Equals("--demo", StringComparison.OrdinalIgnoreCase));
 
@@ -16,7 +23,8 @@ internal static class Program
         using var mutex = new Mutex(true, mutexName, out var first);
         if (!first)
         {
-            SingleInstance.SignalFirst(demo);
+            // Windows starts Ballast for a notification click only when no copy was running; one that just started takes it.
+            if (!args.Contains("-ToastActivated")) SingleInstance.SignalFirst(demo);
             return;
         }
 
@@ -44,7 +52,7 @@ internal static class Program
 /// <summary>
 /// Used by the build: starts the app on sample data, opens each window, then quits.
 /// With --screenshots DIR it also saves a PNG of each window there.
-/// The exit code is 0 when nothing threw, 1 otherwise. It touches no NAS and no registry:
+/// The exit code is 0 when nothing threw, 1 otherwise. It touches no NAS, and no registry but the notification registration it removes at the end:
 /// setup runs on the demo's pretend NAS, and the one real connection is to a closed port on this PC.
 /// </summary>
 internal static class SmokeTest
@@ -204,6 +212,22 @@ internal static class SmokeTest
                 }
                 throw new InvalidOperationException("Something answered as an SSH server on port 1 of this PC.");
             }));
+            steps.Enqueue(("notifications", () =>
+            {
+                // Shown, never clicked; a click is handed over as its argument, as these are.
+                var now = DateTimeOffset.Now;
+                DowntimeEvent Crash(string name) => new() { ContainerName = name, Kind = DowntimeKind.Exited, At = now, ExitCode = 137, OomKilled = true };
+                app.NotifyStopped([Crash("plex")]);
+                app.NotifyStopped([Crash("plex"), Crash("sonarr")]);
+                app.NotifyRelease("9.9.9");
+                foreach (var form in Application.OpenForms.OfType<LogsForm>().ToList()) form.Close();
+                app.OnNotificationClicked("logs:plex");
+                if (Open<LogsForm>() is null) throw new InvalidOperationException("Logs from a notification opened no window");
+                Open<LogsForm>()!.Close();
+                app.OnNotificationClicked("restart:no-such-container");
+                if (Open<PopupForm>() is not { Visible: true }) throw new InvalidOperationException("A gone container's notification didn't open the popup");
+                app.OnNotificationClicked("update"); // no newer release in demo mode: the popup again
+            }));
             steps.Enqueue(("popup again", () => app.ShowPopup()));
             steps.Enqueue(("quit", () => app.Quit()));
 
@@ -224,6 +248,7 @@ internal static class SmokeTest
             };
             timer.Start();
             Application.Run(app);
+            Notifier.Cleanup(); // the run's notifications, and the registration they needed for this copy of Ballast.exe
         }
         catch (Exception e)
         {

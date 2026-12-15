@@ -13,6 +13,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     public ContainerStore Store { get; }
 
     private readonly NotifyIcon _tray;
+    private readonly Notifier _notifier;
     private readonly System.Windows.Forms.Timer _poll = new();
     private readonly HotkeyWindow _hotkey = new();
     private readonly Control _ui = new();
@@ -70,6 +71,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePopup(); };
         _tray.BalloonTipClicked += (_, _) => ShowPopup();
         _tray.ContextMenuStrip = BuildTrayMenu();
+        _notifier = new Notifier(_tray, OnNotificationClicked);
         ApplyKnownRelease();
         UpdateTrayIcon();
 
@@ -158,7 +160,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
             {
                 var version = release.Version.ToString(3);
                 Settings.NotifiedAppVersion = version;
-                _tray.ShowBalloonTip(8000, $"Ballast {version} is out", "Open Ballast for the download link.", ToolTipIcon.Info);
+                NotifyRelease(version);
             }
             Settings.Save();
         }
@@ -509,10 +511,57 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         if (!Settings.NotifyOnUnexpectedExit) return;
         var wanted = events.Where(e => e.IsNotifiable && !Settings.MutedContainers.Contains(e.ContainerName)).ToList();
         if (wanted.Count == 0) return;
+        NotifyStopped(wanted);
+    }
+
+    /// <summary>One container gets Restart and Logs buttons; several get one to open Ballast.</summary>
+    public void NotifyStopped(IReadOnlyList<DowntimeEvent> wanted)
+    {
         var now = DateTimeOffset.Now;
-        var title = wanted.Count == 1 ? $"{wanted[0].ContainerName} stopped" : $"{wanted.Count} containers stopped";
-        var body = wanted.Count == 1 ? wanted[0].NotificationBody(now) : string.Join(", ", wanted.Select(e => e.ContainerName));
-        _tray.ShowBalloonTip(8000, title, Truncate(body, 250), ToolTipIcon.Warning);
+        if (wanted.Count == 1)
+        {
+            var name = wanted[0].ContainerName;
+            _notifier.Show($"{name} stopped", Truncate(wanted[0].NotificationBody(now), 250),
+                ("Restart", $"restart:{name}"), ("Logs", $"logs:{name}"));
+        }
+        else
+        {
+            _notifier.Show($"{wanted.Count} containers stopped", Truncate(string.Join(", ", wanted.Select(e => e.ContainerName)), 250),
+                ("Open Ballast", Notifier.OpenArgument));
+        }
+    }
+
+    public void NotifyRelease(string version) =>
+        _notifier.Show($"Ballast {version} is out", "Download it from GitHub, or open Ballast for the link.", ("Download", "update"));
+
+    /// <summary>A click on a notification or one of its buttons. A container that is gone opens the popup instead.</summary>
+    public void OnNotificationClicked(string argument)
+    {
+        if (_quitting) return;
+        var colon = argument.IndexOf(':');
+        var (verb, name) = colon < 0 ? (argument, "") : (argument[..colon], argument[(colon + 1)..]);
+        var container = Store.Containers.FirstOrDefault(c => c.Name == name);
+        switch (verb)
+        {
+            case "restart" when container is not null:
+                _ = RestartFromNotificationAsync(container);
+                break;
+            case "logs" when container is not null:
+                ShowLogs(container);
+                break;
+            case "update" when NewerRelease is not null:
+                OpenNewerRelease();
+                break;
+            default:
+                ShowPopup();
+                break;
+        }
+    }
+
+    private async Task RestartFromNotificationAsync(Container c)
+    {
+        // A failure shows in the popup's banner, as from the row menu.
+        if (await Store.PerformAsync(ContainerAction.Restart, c) is not null) ShowPopup();
     }
 
     // ---- Shutdown ----

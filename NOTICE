@@ -31,6 +31,13 @@ Third-party software included in the Windows build, each under the MIT License:
   Microsoft.Extensions.DependencyInjection.Abstractions (https://dot.net/).
   SSH.NET depends on them.
   Copyright (c) .NET Foundation and Contributors. All rights reserved.
+- Microsoft.Toolkit.Uwp.Notifications, from the Windows Community Toolkit
+  (https://github.com/CommunityToolkit/WindowsCommunityToolkit). Shows the
+  Windows notifications with Restart, Logs and Download buttons.
+  Copyright (c) .NET Foundation and Contributors.
+- C#/WinRT's WinRT.Runtime (https://github.com/microsoft/CsWinRT). The
+  notifications go through it.
+  Copyright (c) Microsoft Corporation.
 
 The MIT License:
 

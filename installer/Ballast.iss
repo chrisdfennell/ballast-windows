@@ -68,6 +68,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\Ballast.exe"; Description: "Start Ballast now"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+; Takes Ballast's notifications and their registration with Windows away.
+Filename: "{app}\Ballast.exe"; Parameters: "--cleanup-notifications"; RunOnceId: "CleanupNotifications"; Flags: runhidden waituntilterminated
+
 [UninstallDelete]
 ; Settings and history live in %APPDATA%\Ballast and are kept, so a reinstall picks them up.
 Type: files; Name: "{app}\ballast.log"
