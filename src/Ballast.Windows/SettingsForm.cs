@@ -26,6 +26,7 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _probe = new() { Text = "Also check that each web page answers (marks a container as degraded if not)", AutoSize = true };
     private readonly CheckBox _notify = new() { Text = "Notify me when a container stops unexpectedly", AutoSize = true };
     private readonly CheckBox _updates = new() { Text = "Check Docker Hub, GHCR and other registries for newer images", AutoSize = true };
+    private readonly CheckBox _appUpdates = new() { Text = "Check for new versions of Ballast (asks GitHub once a day)", AutoSize = true };
     private readonly CheckBox _startup = new() { Text = "Start Ballast when I sign in to Windows", AutoSize = true };
 
     private readonly ListBox _hidden = new() { Height = 120, IntegralHeight = false };
@@ -184,6 +185,7 @@ internal sealed class SettingsForm : Form
         Row(grid, null, _probe);
         Row(grid, null, _notify);
         Row(grid, null, _updates);
+        Row(grid, null, _appUpdates);
         Row(grid, null, _startup);
 
         var actions = new FlowLayoutPanel { AutoSize = true };
@@ -234,7 +236,8 @@ internal sealed class SettingsForm : Form
                    "Free software under the GNU General Public License, version 3. " +
                    "See LICENSE in the app folder. There is no warranty.\n\n" +
                    "Ballast reads your containers over SSH with your own key. It stores no passwords. " +
-                   "The only thing it sends beyond your network is the image-update check, which you can turn off under General.",
+                   "The only things it sends beyond your network are the image-update check and the daily check for a new " +
+                   "version of Ballast on GitHub. You can turn off either under General.",
         };
         var url = "https://github.com/bryanmanio/ballast";
         var start = text.Text.IndexOf(url, StringComparison.Ordinal);
@@ -266,6 +269,8 @@ internal sealed class SettingsForm : Form
         _probe.Checked = s.ProbeEnabled;
         _notify.Checked = s.NotifyOnUnexpectedExit;
         _updates.Checked = s.ImageUpdateChecksEnabled;
+        _appUpdates.Checked = s.CheckForAppUpdates;
+        _appUpdates.Enabled = !_app.Demo;
         _startup.Checked = s.StartWithWindows;
         _startup.Enabled = !_app.Demo;
         LoadHidden();
@@ -341,6 +346,7 @@ internal sealed class SettingsForm : Form
         s.ProbeEnabled = _probe.Checked;
         s.NotifyOnUnexpectedExit = _notify.Checked;
         s.ImageUpdateChecksEnabled = _updates.Checked;
+        s.CheckForAppUpdates = _appUpdates.Checked;
         s.StartWithWindows = _startup.Checked;
         if (s.IsConfigured) s.HasCompletedOnboarding = true;
         s.Save();

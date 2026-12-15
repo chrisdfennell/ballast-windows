@@ -18,6 +18,13 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
     private readonly Control _ui = new();
     private readonly EventWaitHandle _showSignal;
     private readonly RegistryClient? _registry;
+    private readonly HttpClient? _github;
+    private readonly ToolStripMenuItem _downloadItem = new() { Visible = false };
+    private readonly DateTimeOffset _startedAt = DateTimeOffset.Now;
+    private bool _checkedAppThisRun;
+    private bool _checkingApp;
+    /// <summary>A Ballast release newer than this one, once GitHub has said so.</summary>
+    public AppRelease? NewerRelease { get; private set; }
     private PopupForm? _popup;
     private SettingsForm? _settingsForm;
     private SetupWizardForm? _setupForm;
@@ -42,7 +49,11 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
         IImageRegistry registry;
         if (demo) registry = new DemoImageRegistry();
-        else registry = _registry = new RegistryClient();
+        else
+        {
+            registry = _registry = new RegistryClient();
+            _github = new HttpClient();
+        }
 
         Store = new ContainerStore(
             Settings,
@@ -96,6 +107,8 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         menu.Items.Add("History…", null, (_, _) => ShowHistory());
         menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
         menu.Items.Add("Set up…", null, (_, _) => ShowSetup());
+        _downloadItem.Click += (_, _) => OpenNewerRelease();
+        menu.Items.Add(_downloadItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Demo ? "Quit Ballast (demo)" : "Quit Ballast", null, (_, _) => Quit());
         return menu;
@@ -107,6 +120,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
 
     private async Task PollAsync()
     {
+        _ = CheckForAppUpdateAsync();
         if (!Settings.AutoRefreshEnabled && _popup is not { Visible: true }) return;
         if (DateTimeOffset.Now < _nextPoll) return;
         // With the popup open, refresh at least every 10s so what you're looking at is current.
@@ -114,6 +128,44 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         if (_popup is { Visible: true } && interval > TimeSpan.FromSeconds(10)) interval = TimeSpan.FromSeconds(10);
         _nextPoll = DateTimeOffset.Now + interval;
         await Store.RefreshAsync();
+    }
+
+    /// <summary>Once a minute after start, then whenever the last check is a day old. Never in demo mode.</summary>
+    private async Task CheckForAppUpdateAsync()
+    {
+        if (_github is null || !Settings.CheckForAppUpdates || _checkingApp) return;
+        var now = DateTimeOffset.Now;
+        if (now - _startedAt < TimeSpan.FromSeconds(60)) return;
+        if (_checkedAppThisRun && Settings.LastAppUpdateCheck is { } last && now - last < TimeSpan.FromHours(24)) return;
+
+        _checkingApp = true;
+        _checkedAppThisRun = true;
+        var latest = await AppUpdateCheck.FetchLatestAsync(_github, CancellationToken.None);
+        _checkingApp = false;
+        if (_quitting) return;
+        // A failed check waits for the next day too, rather than asking again every second.
+        Settings.LastAppUpdateCheck = now;
+        if (latest is not null && AppUpdateCheck.IsNewer(typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0), latest))
+        {
+            NewerRelease = latest;
+            var version = latest.Version.ToString(3);
+            _downloadItem.Text = $"Download Ballast {version}…";
+            _downloadItem.Visible = true;
+            if (Settings.NotifiedAppVersion != version)
+            {
+                Settings.NotifiedAppVersion = version;
+                _tray.ShowBalloonTip(8000, $"Ballast {version} is out", "Open Ballast for the download link.", ToolTipIcon.Info);
+            }
+            _popup?.Render();
+        }
+        Settings.Save();
+    }
+
+    public void OpenNewerRelease()
+    {
+        if (NewerRelease is null) return;
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(NewerRelease.PageUrl.AbsoluteUri) { UseShellExecute = true }); }
+        catch (Exception e) { Log.Write("Open the release page", e); }
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
@@ -358,6 +410,7 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         _setupForm?.Dispose();
         _historyForm?.Dispose();
         _registry?.Dispose();
+        _github?.Dispose();
         _showSignal.Set();
         ExitThread();
     }

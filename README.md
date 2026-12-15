@@ -33,6 +33,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 - **History** of crashes, restarts, stops and updates, and a tray dot that turns amber or red when something isn't healthy.
 - **Works with most NAS brands**: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster and plain Linux.
 - **A setup wizard** that does the SSH key, the agent and the checks for you. Your NAS password is used once and never saved.
+- **Tells you when a new Ballast is out**: it asks GitHub once a day and puts a download link in the popup and the tray menu.
 
 ## Screenshots
 
@@ -136,7 +137,7 @@ What the wizard does differently for each NAS, and what it can't do for you:
 
 ## Using it
 
-- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit.
+- **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit, plus *Download Ballast x.y.z…* when a new version is out.
 - Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
 - Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+Y history, Ctrl+, settings, Esc close.
 - The tray icon gets an amber or red dot when something that should be running isn't healthy.
@@ -151,12 +152,14 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 - Works with more than Synology: the agent finds Docker on QNAP, Asustor, Unraid, TrueNAS SCALE, OpenMediaVault and plain Linux, and the new Inline mode needs nothing installed, for systems that wipe `/usr/local/bin` at reboot.
 - Windows' OpenSSH can't share one connection between commands, so every refresh opens a new SSH connection. It's quick on a LAN; if you notice it on a slow link, raise the refresh interval.
 - Setup is a wizard in the app that asks for the NAS password once; the PowerShell scripts are still there for the command line.
-- No in-app check for new versions yet; new versions are published as GitHub releases.
 - Optional *Start Ballast when I sign in to Windows* setting (off by default).
 
 ## Privacy
 
-Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest; turn it off under Settings > General.
+Ballast stores no passwords: the setup wizard uses your NAS password once and forgets it, and after that Ballast signs in with its own SSH key. Settings and history are in `%APPDATA%\Ballast`. The only traffic beyond your network is two checks, each with its own switch under Settings > General:
+
+- the image-update check, which asks the image's registry (Docker Hub, GHCR, lscr.io and so on) for the current digest;
+- the new-version check, which asks GitHub (`api.github.com`) once a day for the latest Ballast for Windows release. It sends nothing but the request itself, with Ballast's version in the User-Agent.
 
 ## Building
 
