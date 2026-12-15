@@ -31,4 +31,22 @@ public static class ShellCommand
         if (windowsTerminal is null) return (sshExecutable, ssh);
         return (windowsTerminal, ["new-tab", "--title", container, "--", sshExecutable, .. ssh]);
     }
+
+    private static readonly Regex TrailingBackslashes = new(@"(\\+)$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// For plain ssh (no Windows Terminal): arguments for <c>cmd.exe</c> that run it and, when it fails,
+    /// wait for a key so the error stays readable. Null when a word holds " or %, which cmd treats
+    /// specially even inside quotes; run ssh directly then.
+    /// </summary>
+    public static string? KeepOpenCommandLine(string fileName, IReadOnlyList<string> arguments)
+    {
+        string[] words = [fileName, .. arguments];
+        if (words.Any(w => w.Contains('"') || w.Contains('%'))) return null;
+        // Every word quoted, so cmd leaves & | < > ^ ( ) alone; a backslash before the closing quote is
+        // doubled so the C runtime doesn't read it as an escaped quote.
+        var line = string.Join(" ", words.Select(w => "\"" + TrailingBackslashes.Replace(w, "$1$1") + "\""));
+        // /s strips only the outer quotes, so || pause stays outside every word.
+        return $"/s /c \"{line} || pause\"";
+    }
 }

@@ -28,7 +28,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 **At a glance**
 
 - **Every container at a glance**, grouped by Compose project, with health, uptime and the ports it publishes.
-- **One click** to open a container's web UI, or to start, stop and restart it. Right-click a project's header to restart, stop or start the whole project.
+- **One click** to open a container's web UI, or to start, stop and restart it. Right-click a project's header to restart, stop or start all of its containers shown in the list.
 - **Logs** for any container, running or stopped: the last 500 lines, with a filter and Follow.
 - **A shell in any running container**, in Windows Terminal, over your own SSH key.
 - **Image updates** flagged per container, with the `docker compose pull && up -d` line ready to copy.
@@ -143,8 +143,8 @@ What the wizard does differently for each NAS, and what it can't do for you:
 - Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, logs, a shell, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
 - Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+L logs for the selected row, Ctrl+Y history, Ctrl+, settings, Esc close.
 - **Logs** (row menu or Ctrl+L) opens a window with the container's last 500 lines, newest at the bottom, in your local time. Type in the filter (Ctrl+F) to show only matching lines, tick **Follow** to read it again every 3 seconds while the window is open, and **Copy** copies the lines shown. With an agent installed on the NAS (Installed mode) from before Ballast 1.2, the window asks you to run *Set up…* again to update it.
-- **Open a shell** (row menu, running containers) opens a new Windows Terminal tab (or an ssh window if Windows Terminal isn't installed) with `docker exec -it` into the container, bash if it has it, otherwise sh. It is your own SSH session with your own key, not the agent: when Ballast uses sudo, sudo may ask for your password there.
-- **Right-click a project's header** (shown when containers are grouped by Compose project) for *Restart all* and *Stop all…* on the Running tab, or *Start all* on the Stopped tab. The containers go one after another, each row showing its progress, and anything that failed is listed in one message at the end.
+- **Open a shell** (row menu, running containers) opens a new Windows Terminal tab (or, if Windows Terminal isn't installed, an ssh window that stays open after an error so you can read it) with `docker exec -it` into the container, bash if it has it, otherwise sh. It is your own SSH session with your own key, not the agent: when Ballast uses sudo, sudo may ask for your password there.
+- **Right-click a project's header** (shown when containers are grouped by Compose project) for *Restart all* and *Stop all…* on the Running tab, or *Start all* on the Stopped tab. They act on that project's containers shown under the header, so a filter you typed narrows them too, and hidden containers are never touched. The containers go one after another, each row showing its progress, and anything that failed is listed in one message at the end.
 - The tray icon gets an amber or red dot when something that should be running isn't healthy.
 
 ### Container labels

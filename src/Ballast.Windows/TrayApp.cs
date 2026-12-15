@@ -413,11 +413,15 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         try
         {
             var ssh = string.IsNullOrWhiteSpace(Settings.SshExecutable) ? SshContainerSource.DefaultSshExecutable() : Settings.SshExecutable.Trim();
+            var terminal = WindowsTerminal();
             var (file, args) = ShellCommand.Build(ssh, destination, SshContainerSource.IdentityFiles(), Settings.UseSudo,
-                _docker.Value.DockerPath, c.Name, WindowsTerminal());
-            // Shell execute, so plain ssh.exe gets a console window of its own.
-            var start = new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true };
-            foreach (var a in args) start.ArgumentList.Add(a);
+                _docker.Value.DockerPath, c.Name, terminal);
+            // Shell execute, so plain ssh gets a console window of its own; through cmd, so a failure stays readable.
+            var keepOpen = terminal is null ? ShellCommand.KeepOpenCommandLine(file, args) : null;
+            var start = keepOpen is not null
+                ? new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), keepOpen) { UseShellExecute = true }
+                : new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true };
+            if (keepOpen is null) foreach (var a in args) start.ArgumentList.Add(a);
             System.Diagnostics.Process.Start(start);
         }
         catch (BallastException e) { ShowShellError(e); }
@@ -439,21 +443,29 @@ internal sealed class TrayApp : ApplicationContext, IExitNotifier
         return File.Exists(wt) ? wt : null;
     }
 
+    /// <summary>Projects with a batch running, by NAS and project, so their header menu stays disabled for the whole batch.</summary>
+    private readonly HashSet<string> _busyProjects = [];
+    private string ProjectKey(string project) => $"{Settings.SshDestination.Trim()}\n{project}";
+    public bool IsProjectBusy(string project) => _busyProjects.Contains(ProjectKey(project));
+
     /// <summary>
-    /// A whole compose project, one container after another through the same per-container action
+    /// The project's containers shown, one after another through the same per-container action
     /// (each row shows its own busy state); every failure in one message at the end.
     /// </summary>
-    public async Task PerformAllAsync(ContainerAction action, IReadOnlyList<Container> containers)
+    public async Task PerformAllAsync(string project, ContainerAction action, IReadOnlyList<Container> containers)
     {
+        var key = ProjectKey(project);
+        if (!_busyProjects.Add(key)) return;
         var failures = new List<string>();
-        foreach (var c in containers)
+        try
         {
-            if (Store.IsBusy(c)) continue; // already running an action of its own
-            await Store.PerformAsync(action, c);
-            if (Store.ActionError is { } error) failures.Add(error);
+            foreach (var c in containers)
+                if (await Store.PerformAsync(action, c) is { } error) failures.Add(error); // null when it worked or was already busy
         }
+        finally { _busyProjects.Remove(key); }
         if (failures.Count == 0) return;
-        Store.DismissActionError(); // the banner holds only the last; the message has them all
+        // The banner shows one failure; clear it only when it is one of these, which the message lists.
+        if (Store.ActionError is { } shown && failures.Contains(shown)) Store.DismissActionError();
         MessageBox.Show(string.Join("\n", failures), "Ballast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 

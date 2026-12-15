@@ -484,22 +484,22 @@ internal sealed class ContainerList : Control
         if (group.Count == 0 || group[0].ComposeProject is not { } project) return null;
         var running = group.Where(c => c.State.IsUp()).ToList();
         var stopped = group.Where(c => !c.State.IsUp()).ToList();
-        var busy = group.Any(app.Store.IsBusy);
+        var busy = app.IsProjectBusy(project) || group.Any(app.Store.IsBusy);
         var menu = new ContextMenuStrip();
         void Add(string text, EventHandler click) => menu.Items.Add(text, null, click).Enabled = !busy;
 
         if (running.Count > 0)
         {
-            Add("Restart all", async (_, _) => await app.PerformAllAsync(ContainerAction.Restart, running));
+            Add("Restart all", async (_, _) => await app.PerformAllAsync(project, ContainerAction.Restart, running));
             Add("Stop all…", async (_, _) =>
             {
                 var what = running.Count == 1 ? "the container" : $"the {running.Count} containers";
                 var answer = MessageBox.Show($"Stop {what} in {project}?", "Ballast", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
-                if (answer == DialogResult.OK) await app.PerformAllAsync(ContainerAction.Stop, running);
+                if (answer == DialogResult.OK) await app.PerformAllAsync(project, ContainerAction.Stop, running);
             });
         }
         if (stopped.Count > 0)
-            Add("Start all", async (_, _) => await app.PerformAllAsync(ContainerAction.Start, stopped));
+            Add("Start all", async (_, _) => await app.PerformAllAsync(project, ContainerAction.Start, stopped));
 
         menu.Closed += (_, _) => menu.BeginInvoke(() => menu.Dispose());
         return menu;

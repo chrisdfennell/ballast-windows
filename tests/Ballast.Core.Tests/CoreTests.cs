@@ -366,6 +366,32 @@ public class StoreTests
         await store.RefreshAsync();
         Assert.Equal(BallastErrorKind.NotConfigured, store.LastError?.Kind);
     }
+
+    /// <summary>The demo NAS, except that one container refuses every action.</summary>
+    private sealed class RefusingSource(string refused) : IContainerSource
+    {
+        private readonly DemoContainerSource _demo = new();
+        public Task<AgentListOutput> FetchAsync() => _demo.FetchAsync();
+        public Task<AgentCheck> CheckAsync() => _demo.CheckAsync();
+        public Task<Dictionary<string, ContainerImage>> ImagesAsync() => _demo.ImagesAsync();
+        public Task<IReadOnlyList<LogLine>> LogsAsync(string container) => _demo.LogsAsync(container);
+        public Task PerformAsync(ContainerAction action, string container) =>
+            container == refused ? throw new BallastException(BallastErrorKind.SudoDenied, "no") : _demo.PerformAsync(action, container);
+    }
+
+    // A project batch keeps each container's own failure even when another action resets the shared banner.
+    [Fact]
+    public async Task PerformReturnsItsOwnFailure()
+    {
+        var refusedId = string.Concat(Enumerable.Repeat("c3", 32)); // the demo's immich-postgres
+        var store = new ContainerStore(new AppSettings(), _ => new RefusingSource(refusedId), new NoProbe(), requiresSshConfiguration: false);
+        await store.RefreshAsync();
+        var postgres = store.Containers.First(c => c.Name == "immich-postgres");
+        Assert.Equal(refusedId, postgres.Id);
+        var failed = store.PerformAsync(ContainerAction.Restart, postgres);
+        Assert.Null(await store.PerformAsync(ContainerAction.Restart, store.Containers.First(c => c.Name == "immich-server")));
+        Assert.StartsWith("Restart immich-postgres failed", await failed);
+    }
 }
 
 /// <summary>Runs the real NAS agent under sh, with a fake docker, the way each NAS would run it.</summary>

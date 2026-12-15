@@ -385,24 +385,29 @@ public sealed class ContainerStore
 
     private static Task RunDetached(Func<Task> work) => work();
 
-    /// <summary>Starts, stops or restarts a container, then refreshes so the result is seen, not inferred.</summary>
-    public async Task PerformAsync(ContainerAction action, Container container)
+    /// <summary>
+    /// Starts, stops or restarts a container, then refreshes so the result is seen, not inferred.
+    /// Returns this action's own failure (null when it worked or was already busy): ActionError is shared,
+    /// and another action may have reset it by the time this one finishes.
+    /// </summary>
+    public async Task<string?> PerformAsync(ContainerAction action, Container container)
     {
-        if (!_busy.Add(container.Id)) return;
+        if (!_busy.Add(container.Id)) return null;
         ActionError = null;
         _recentActions[container.Name] = DateTimeOffset.Now;
         OnChanged();
+        string? error = null;
         try
         {
             await _makeSource(_settings).PerformAsync(action, container.Id);
         }
         catch (BallastException e)
         {
-            ActionError = $"{action.Verb()} {container.DisplayName} failed — {e.Hint}";
+            ActionError = error = $"{action.Verb()} {container.DisplayName} failed — {e.Hint}";
         }
         catch (Exception e)
         {
-            ActionError = $"{action.Verb()} {container.DisplayName} failed — {e.Message}";
+            ActionError = error = $"{action.Verb()} {container.DisplayName} failed — {e.Message}";
         }
         finally
         {
@@ -410,6 +415,7 @@ public sealed class ContainerStore
         }
         _recentActions[container.Name] = DateTimeOffset.Now;
         await RefreshNowAsync();
+        return error;
     }
 
     public void DismissActionError() { ActionError = null; OnChanged(); }

@@ -81,4 +81,25 @@ public class ShellCommandTests
         Assert.Equal(Wt, file);
         Assert.Equal(["new-tab", "--title", "plex", "--", Ssh, .. plain], args);
     }
+
+    // No Windows Terminal: cmd runs ssh and waits for a key only when it failed, so the error stays readable.
+    [Fact]
+    public void PlainSshKeepsItsWindowOpenOnFailure()
+    {
+        var (file, args) = Build(identityFiles: [@"C:\Users\Jo Smith\.ssh\id_ballast"]);
+        Assert.Equal(
+            $"""/s /c ""{Ssh}" "-t" "-o" "IdentityFile=C:\Users\Jo Smith\.ssh\id_ballast" "you@nas" "/usr/bin/docker" "exec" "-it" "plex" "sh" "-c" "{ShellPick}" || pause" """.TrimEnd(),
+            ShellCommand.KeepOpenCommandLine(file, args));
+    }
+
+    [Fact]
+    public void PlainSshDoublesABackslashBeforeAClosingQuote() =>
+        Assert.Equal("""/s /c ""ssh" "C:\keys\\" || pause" """.TrimEnd(), ShellCommand.KeepOpenCommandLine("ssh", [@"C:\keys\"]));
+
+    // cmd expands %VAR% and ends a quote at " even inside quotes: those go to ssh without the wrapper.
+    [Theory]
+    [InlineData(@"C:\Users\100%me\.ssh\id_ballast")]
+    [InlineData("a\"b")]
+    public void PlainSshSkipsTheWrapperForWhatCmdWouldMangle(string identity) =>
+        Assert.Null(ShellCommand.KeepOpenCommandLine(Ssh, ["-o", $"IdentityFile={identity}"]));
 }
