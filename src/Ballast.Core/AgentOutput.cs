@@ -42,10 +42,6 @@ public static class AgentOutputParser
     }
 
     /// <summary>
-    /// Decodes <c>ballast-agent images</c> into each container's image, keyed by
-    /// container id. A container whose image couldn't be inspected is left out.
-    /// </summary>
-    /// <summary>
     /// Decodes <c>ballast-agent logs</c>: the header, the log lines as docker printed them
     /// (<c>--timestamps</c>), and <c>#end &lt;count&gt;</c>. A log line may itself look like
     /// <c>#end 5</c>, so only the last non-empty line ends the output.
@@ -89,6 +85,10 @@ public static class AgentOutputParser
     // charset switches like ESC ( B (what tput sgr0 sends) included.
     private static readonly Regex AnsiEscape = new(@"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)?|[ -/]*[0-~])", RegexOptions.Compiled);
 
+    /// <summary>
+    /// Decodes <c>ballast-agent images</c> into each container's image, keyed by
+    /// container id. A container whose image couldn't be inspected is left out.
+    /// </summary>
     public static Dictionary<string, ContainerImage> ParseImages(string text)
     {
         var (_, _, records) = Frame(text);

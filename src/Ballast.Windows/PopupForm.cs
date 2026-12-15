@@ -308,6 +308,7 @@ internal sealed class PopupForm : Form
             case Keys.Control | Keys.R or Keys.F5: _ = _app.Store.RefreshNowAsync(); return true;
             case Keys.Control | Keys.Oemcomma: _app.ShowSettings(); return true;
             case Keys.Control | Keys.Y: _app.ShowHistory(); return true;
+            case Keys.Control | Keys.L when _list.SelectedOrFirst is { } logsFor: _app.ShowLogs(logsFor); return true;
             case Keys.Control | Keys.Tab or Keys.Control | Keys.Shift | Keys.Tab:
                 _showStopped = !_showStopped; Render(); return true;
             case Keys.Control | Keys.D1: _showStopped = false; Render(); return true;

@@ -68,7 +68,7 @@ Ballast is a Windows port of [Ballast](https://github.com/bryanmanio/ballast), t
 From the [latest release](https://github.com/chrisdfennell/ballast-windows/releases/latest), take either:
 
 - **`Ballast-Setup-<version>-x64.exe`**: the installer. It installs for your Windows account only (no admin prompt), into `%LOCALAPPDATA%\Programs\Ballast`, adds Start menu shortcuts for Ballast and its demo, and has a normal uninstaller under Settings > Apps, which also clears Ballast's notifications. Running a newer installer upgrades in place and keeps your settings.
-- **`Ballast-<version>-x64.exe`**: the same app as one file. Nothing to install and no .NET needed; put it anywhere and run it.
+- **`Ballast-<version>-x64.exe`**: the same app as one file. Nothing to install and no .NET needed; put it anywhere and run it. Its notifications leave a little behind in your Windows account: their registration under `HKEY_CURRENT_USER` and an icon in `%LOCALAPPDATA%\ToastNotificationManagerCompat`. Before you delete the file, run `Ballast.exe --cleanup-notifications` (with the file's own name) to remove them.
 
 `SHA256SUMS.txt` lists the checksums of both.
 
@@ -142,7 +142,7 @@ What the wizard does differently for each NAS, and what it can't do for you:
 
 - **Left-click** the tray icon (or Ctrl+Alt+B) to open the list. **Right-click** the icon for Refresh, History, Settings, *Set up…* (runs the setup wizard again) and Quit, plus *Download Ballast x.y.z…* when a new version is out.
 - Hover a row for **Open** and **Restart** (or **Start**) buttons. Click a row to open its web UI; right-click a row for everything else: other ports, copy URL, logs, a shell, stop, open the image on Docker Hub or GitHub, copy the `docker compose pull && up -d` command, hide, mute.
-- Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+L logs for the selected row, Ctrl+Y history, Ctrl+, settings, Esc close.
+- Keys: Ctrl+F filter, Ctrl+R or F5 refresh, Ctrl+1 / Ctrl+2 or Ctrl+Tab for Running / Stopped, Up/Down and Enter, the Menu key for the row menu, Ctrl+L logs for the selected row (from the filter box, the first match), Ctrl+Y history, Ctrl+, settings, Esc close.
 - **Logs** (row menu or Ctrl+L) opens a window with the container's last 500 lines, newest at the bottom, in your local time. Type in the filter (Ctrl+F) to show only matching lines, tick **Follow** to read it again every 3 seconds while the window is open, and **Copy** copies the lines shown. With an agent installed on the NAS (Installed mode) from before Ballast 1.2, the window asks you to run *Set up…* again to update it.
 - **Open a shell** (row menu, running containers) opens a new Windows Terminal tab (or, if Windows Terminal isn't installed, an ssh window that stays open after an error so you can read it) with `docker exec -it` into the container, bash if it has it, otherwise sh. It is your own SSH session with your own key, not the agent: when Ballast uses sudo, sudo may ask for your password there.
 - **Right-click a project's header** (shown when containers are grouped by Compose project) for *Restart all* and *Stop all…* on the Running tab, or *Start all* on the Stopped tab. They act on that project's containers shown under the header, so a filter you typed narrows them too, and hidden containers are never touched. The containers go one after another, each row showing its progress, and anything that failed is listed in one message at the end.

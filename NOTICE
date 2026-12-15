@@ -13,6 +13,8 @@ Changes from the original (December 2026):
   OpenMediaVault and plain Linux, and can be piped over SSH with `sh -s`.
 - nas/deploy.ps1 and nas/deploy-key.ps1 are new PowerShell counterparts of
   deploy.sh and deploy-key.sh. The .sh originals are kept unchanged.
+- nas/ballast-agent has a new read-only `logs` subcommand: a container's last
+  log lines, for a container it resolves itself.
 
 This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS

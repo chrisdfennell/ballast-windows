@@ -346,10 +346,6 @@ internal sealed class ContainerList : Control
                 if (_app.Store.PrimaryEndpoint(c) is not null) OpenPrimary(c);
                 e.Handled = true;
                 break;
-            case Keys.L when e.Control && _selected >= 0:
-                _app.ShowLogs(_rows[_selected].Container!);
-                e.Handled = true;
-                break;
             case Keys.Apps when _selected >= 0:
                 BuildMenu(_rows[_selected].Container!).Show(this, new Point((int)(40 * Dpi), RowTop(_selected) + RowHeight));
                 e.Handled = true;
@@ -357,6 +353,10 @@ internal sealed class ContainerList : Control
         }
         base.OnKeyDown(e);
     }
+
+    /// <summary>The selected container, else the first one shown: Ctrl+L from the filter box opens the top match.</summary>
+    public Container? SelectedOrFirst =>
+        (_selected >= 0 ? _rows[_selected].Container : null) ?? _rows.Select(r => r.Container).FirstOrDefault(c => c is not null);
 
     public void SelectFirst()
     {
