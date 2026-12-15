@@ -481,6 +481,9 @@ public class AgentScriptTests
             // Flag files: "gone" fails the way docker does for a container removed after the agent resolved it, "empty" prints nothing.
             "  logs) if [ -f \"$here/gone\" ]; then echo \"Error response from daemon: No such container: $2\" >&2; exit 1; fi",
             "        [ -f \"$here/empty\" ] && exit 0",
+            // "long": a 5000-byte record with no newline after it; "broken": some log, then docker's error.
+            "        if [ -f \"$here/long\" ]; then printf '2026-12-15T08:00:00Z short\\n'; awk 'BEGIN { while (n++ < 5000) printf \"x\" }'; exit 0; fi",
+            "        if [ -f \"$here/broken\" ]; then printf '2026-12-15T08:00:00Z fine\\n'; echo 'Error response from daemon: disk on fire' >&2; exit 3; fi",
             "        printf '2026-12-15T08:00:00.000000001Z starting\\n2026-12-15T08:00:01.5Z \\033[32mready\\033[0m\\n2026-12-15T08:00:02Z listening on :8080\\n' ;;",
             "  *) echo \"fake docker: $*\" >&2; exit 1 ;;",
             "esac", ""));
@@ -537,6 +540,37 @@ public class AgentScriptTests
         var (code, stdout, stderr) = Run(dir, "logs", "plex");
         Assert.True(code == 0, $"exit {code}: {stderr}\n{stdout}");
         Assert.Empty(AgentOutputParser.ParseLogs(stdout));
+    }
+
+    // --tail limits records, not bytes: a huge record is cut to 2000 while it streams, and the count still matches.
+    [Fact]
+    public void InlineAgentCutsAHugeLogLine()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "long"), "");
+        var (code, stdout, stderr) = Run(dir, "logs", "plex");
+        Assert.True(code == 0, $"exit {code}: {stderr}
+{ stdout}
+        ");
+        var lines = AgentOutputParser.ParseLogs(stdout);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("short", lines[0].Text);
+        Assert.Equal(new string('x', 2000), lines[1].Text);
+        Assert.DoesNotContain("#status", stdout);
+    }
+
+    // Docker's own exit status survives the pipe through cut.
+    [Fact]
+    public void InlineAgentKeepsDockersFailure()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var dir = FakeDocker();
+        File.WriteAllText(Path.Combine(dir, "broken"), "");
+        var (code, stdout, stderr) = Run(dir, "logs", "plex");
+        Assert.Equal(7, code);
+        Assert.Contains("ballast: logs-failed: Error response from daemon: disk on fire", stderr);
+        Assert.DoesNotContain("#ballast", stdout);
     }
 
     [Fact]

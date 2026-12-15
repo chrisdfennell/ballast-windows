@@ -255,7 +255,17 @@ cmd_logs() {
     id=$(resolve_container "$1")
     [ -n "$id" ] || die "no-such-container" 6
 
-    if ! output=$("$DOCKER" logs --tail 500 --timestamps "$id" 2>&1); then
+    # --tail limits records, not bytes: lines are cut while they stream, so a huge
+    # one never sits whole in root's memory. No pipefail in sh, so docker's exit
+    # status rides along as a last line of its own, after a newline in case
+    # docker's last line had none.
+    output=$({ "$DOCKER" logs --tail 500 --timestamps "$id" 2>&1; printf '\n#status %s\n' "$?"; } | cut -c1-2000)
+    status=${output##*"#status "}
+    output=${output%"#status $status"}
+    output=$(printf '%s' "$output") # drops the newline before the marker, and trailing blank lines as before
+    case "$status" in ''|*[!0-9]*) status=1 ;; esac
+
+    if [ "$status" -ne 0 ]; then
         # Docker's own error is the last line; the log may have streamed before it.
         reason=$(printf '%s\n' "$output" | tail -1 | tr -d '\r' | cut -c1-200)
         # Removed between being resolved and being read.
@@ -266,9 +276,8 @@ cmd_logs() {
     echo "#ballast $PROTOCOL_VERSION"
     count=0
     if [ -n "$output" ]; then
-        lines=$(printf '%s\n' "$output" | cut -c1-2000)
-        printf '%s\n' "$lines"
-        count=$(printf '%s\n' "$lines" | wc -l | tr -d ' ')
+        printf '%s\n' "$output"
+        count=$(printf '%s\n' "$output" | wc -l | tr -d ' ')
     fi
     echo "#end $count"
 }
