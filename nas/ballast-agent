@@ -315,23 +315,11 @@ json_string() {
 
 DISK_MOUNTS_FORMAT='{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}'
 
-# How full each filesystem is that holds Docker's own data or a folder
-# bind-mounted into a container, once per mount point, from `df -P -k`:
-#
-#     "disk"  <mount point>  <size in bytes>  <bytes used>
-#
-# Memory-backed and virtual filesystems are left out, and so are bind-mount
-# sources that no longer exist. Takes no argument.
-cmd_disk() {
-    root=$("$DOCKER" info --format '{{.DockerRootDir}}' 2>/dev/null) || die "docker-unavailable" 4
-    ids=$("$DOCKER" ps --all --quiet --no-trunc 2>/dev/null) || die "docker-unavailable" 4
-    sources=""
-    # shellcheck disable=SC2086 -- intentional word splitting over ids
-    [ -z "$ids" ] || sources=$(inspect_each container "$DISK_MOUNTS_FORMAT" $ids)
-
-    echo "#ballast $PROTOCOL_VERSION"
-    count=0
-    records=$(printf '%s\n%s\n' "$root" "$sources" | while IFS= read -r path; do
+# One "disk" record for each filesystem holding a path read from standard input.
+# A function of its own, not inline in cmd_disk's $( ): bash 3.2, the sh of a QNAP, ends a
+# $( ) at the first ")" of a case pattern and then can't read the rest of this script.
+disk_records() {
+    while IFS= read -r path; do
         # Absolute paths only, so none can read as an option to df.
         case "$path" in /*) [ -e "$path" ] || continue ;; *) continue ;; esac
         # Filesystem, size and used in bytes, mount point: the mount point is whatever
@@ -354,7 +342,26 @@ cmd_disk() {
             seen="$seen$NL$mount"
             printf '"disk"\t%s\t%s\t%s\n' "$(json_string "$mount")" "$size" "$used"
         done
-    })
+    }
+}
+
+# How full each filesystem is that holds Docker's own data or a folder
+# bind-mounted into a container, once per mount point, from `df -P -k`:
+#
+#     "disk"  <mount point>  <size in bytes>  <bytes used>
+#
+# Memory-backed and virtual filesystems are left out, and so are bind-mount
+# sources that no longer exist. Takes no argument.
+cmd_disk() {
+    root=$("$DOCKER" info --format '{{.DockerRootDir}}' 2>/dev/null) || die "docker-unavailable" 4
+    ids=$("$DOCKER" ps --all --quiet --no-trunc 2>/dev/null) || die "docker-unavailable" 4
+    sources=""
+    # shellcheck disable=SC2086 -- intentional word splitting over ids
+    [ -z "$ids" ] || sources=$(inspect_each container "$DISK_MOUNTS_FORMAT" $ids)
+
+    echo "#ballast $PROTOCOL_VERSION"
+    count=0
+    records=$(printf '%s\n%s\n' "$root" "$sources" | disk_records)
     if [ -n "$records" ]; then
         printf '%s\n' "$records"
         count=$(printf '%s\n' "$records" | wc -l | tr -d ' ')
