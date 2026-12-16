@@ -38,6 +38,20 @@ jobs:
           dotnet-version: 8.0.x
       - name: Check the NAS script with sh
         run: sh -n nas/ballast-agent && sh -n nas/install.sh && sh -n nas/install-key.sh
+      # QNAP's /bin/sh is bash 3.2, which can't read everything newer shells can (1.3.0 failed there).
+      - name: Run the NAS script in bash 3.2, as a QNAP does
+        run: |
+          docker run --rm -i -v "$PWD/nas:/nas:ro" bash:3.2 bash -s <<'TEST'
+          set -e
+          for f in /nas/ballast-agent /nas/*.sh; do bash -n "$f"; done
+          mkdir -p /usr/bin
+          printf '%s\n' '#!/bin/sh' 'case "$1" in info) echo /nas ;; version) echo 20.10 ;; esac' > /usr/bin/docker
+          chmod +x /usr/bin/docker
+          for c in check disk stats; do bash -s -- "$c" < /nas/ballast-agent | tee "/tmp/$c"; done
+          grep -q '^docker-server 20.10' /tmp/check
+          grep -q '^"disk"' /tmp/disk
+          grep -q '^#end 0' /tmp/stats
+          TEST
       - name: Run tests
         run: dotnet test tests/Ballast.Core.Tests/Ballast.Core.Tests.csproj -c Release --logger "console;verbosity=normal"
 
