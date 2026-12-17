@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://getballast.win/sitemap.xml
