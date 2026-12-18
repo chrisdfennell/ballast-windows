@@ -244,6 +244,8 @@ internal static class SmokeTest
             Wait(() => Wizard().PageIndex == page, $"setup page {page + 1}");
         }
         void Type(string box, string text) => All(Wizard()).OfType<TextBox>().First(b => b.AccessibleName == box).Text = text;
+        // The check box for a key that already works. A demo set up before may have left a name from the SSH config, which opens with it on.
+        void WithKey(bool on) => All(Wizard()).OfType<CheckBox>().First(c => c.Text.Contains("SSH key")).Checked = on;
 
         steps.Enqueue(("setup", () => app.ShowSetup()));
         for (var i = 0; i < 4; i++)
@@ -255,6 +257,7 @@ internal static class SmokeTest
                 if (page == 1) All(Wizard()).OfType<RadioButton>().First(r => Equals(r.Tag, NasType.Qnap)).Checked = true;
                 if (page == 3)
                 {
+                    WithKey(false);
                     Type("NAS address", "192.168.1.50");
                     Type("User", "admin");
                     Type("Password", "wrong");
@@ -295,7 +298,7 @@ internal static class SmokeTest
         {
             app.ShowSetup();
             Wizard().GoTo(3);
-            All(Wizard()).OfType<CheckBox>().First(c => c.Text.Contains("SSH key")).Checked = true;
+            WithKey(true);
             if (All(Wizard()).OfType<TextBox>().First(b => b.AccessibleName == "Password").Visible)
                 throw new InvalidOperationException("The password box shows for a key that already works");
             Type("SSH destination", "wrong-host");
