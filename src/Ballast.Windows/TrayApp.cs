@@ -592,7 +592,10 @@ internal sealed class TrayApp : ApplicationContext
                 if (request?.Password == "no-docker") throw new BallastException(BallastErrorKind.DockerNotFound, "sh: docker: not found");
                 return new AgentCheck(AgentOutputParser.SupportedProtocolVersion, "/usr/bin/docker", "27.1", settings.AgentPath, 0);
             },
-            (_, _) => Task.FromResult<int?>(10));
+            (_, _) => Task.FromResult<int?>(10))
+        {
+            Resolves = (_, _) => Task.FromResult(true), // the demo looks nothing up
+        };
     }
 
     /// <summary>

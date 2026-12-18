@@ -1,4 +1,6 @@
 // Ballast for Windows — GPL-3.0.
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -47,6 +49,13 @@ public sealed class SetupRunner(
 
     /// <summary>For a NAS that keeps keys in its own settings: shows the public key to paste there. True once it is pasted.</summary>
     public Func<string, Task<bool>> ConfirmKeyPasted { get; set; } = _ => Task.FromResult(false);
+
+    /// <summary>Whether web links can find a host by this name: browsers look it up in DNS, never in the SSH config.</summary>
+    public Func<string, CancellationToken, Task<bool>> Resolves { get; set; } = async (host, ct) =>
+    {
+        try { return (await Dns.GetHostAddressesAsync(host, ct)).Length > 0; }
+        catch (Exception e) when (e is SocketException or ArgumentException) { return false; }
+    };
 
     // The name goes into user@host for ssh.exe and into a command line on the NAS, so only what is inert in both.
     private static readonly Regex UserName = new(@"^[A-Za-z0-9_.@-]+\z", RegexOptions.Compiled);
@@ -120,7 +129,11 @@ public sealed class SetupRunner(
         {
             if (Validate(r) is { } problem) throw new SetupException(SetupErrorKind.BadInput, problem);
             var at = r.Destination.LastIndexOf('@');
-            var settings = NewSettings(r.Nas, current, Destination(r.Destination[..Math.Max(at, 0)], r.Destination[(at + 1)..], r.Port), r.Port);
+            var host = r.Destination[(at + 1)..];
+            if (r.LanHost.Length == 0 && !await Resolves(host, ct))
+                throw new SetupException(SetupErrorKind.BadInput,
+                    $"Web links can't find {host}, as browsers don't read the SSH config. Enter the NAS's LAN name or IP under Address for links.");
+            var settings = NewSettings(r.Nas, current, Destination(r.Destination[..Math.Max(at, 0)], host, r.Port), r.Port);
             settings.AgentMode = AgentMode.Inline;
             settings.UseSudo = false;
             settings.LanHost = r.LanHost;

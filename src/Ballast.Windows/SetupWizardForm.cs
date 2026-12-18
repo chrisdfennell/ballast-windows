@@ -358,13 +358,9 @@ internal sealed class SetupWizardForm : Form
         {
             (_host.Text, _user.Text, _port.Text) = (now.Host, now.User, now.Port.ToString());
             _otherPortShown = now.Port != 22;
-            _destination.Text = $"{now.User}@{now.Host}";
-        }
-        else if (_nas is { IsConfigured: true })
-        {
-            // A Host name from the SSH config: only the path for a key that already works can set that up again.
-            _withKey.Checked = true;
-            _destination.Text = _nas.SshDestination.Trim();
+            _destination.Text = now.User.Length > 0 ? $"{now.User}@{now.Host}" : now.Host;
+            // No user: a Host name from the SSH config, which only the path for a key that already works can set up again.
+            _withKey.Checked = now.User.Length == 0;
         }
         _lanHost.Text = _nas?.LanHost ?? "";
 
@@ -427,16 +423,16 @@ internal sealed class SetupWizardForm : Form
             : "Demo: a pretend NAS answers, so any address, user and password work. The password \"wrong\" shows a sign-in that fails, and \"no-docker\" a NAS without Docker.";
     }
 
-    /// <summary>Host, user and port of a saved destination. Null for an ssh config name, which says none of them.</summary>
+    /// <summary>Host, user and port of a saved destination; the user is empty for an ssh config name. Null when there is none.</summary>
     private static (string Host, string User, int Port)? Parts(string destination)
     {
         destination = destination.Trim();
         if (destination.StartsWith("ssh://", StringComparison.OrdinalIgnoreCase))
-            return Uri.TryCreate(destination, UriKind.Absolute, out var uri) && uri.UserInfo.Length > 0 && uri.Host.Length > 0
+            return Uri.TryCreate(destination, UriKind.Absolute, out var uri) && uri.Host.Length > 0
                 ? (uri.Host.Trim('[', ']'), uri.UserInfo, uri.Port > 0 ? uri.Port : 22)
                 : null;
         var at = destination.LastIndexOf('@');
-        return at > 0 && at < destination.Length - 1 ? (destination[(at + 1)..], destination[..at], 22) : null;
+        return at < destination.Length - 1 ? (destination[(at + 1)..], destination[..Math.Max(at, 0)], 22) : null;
     }
 
     private Control TrustPage()

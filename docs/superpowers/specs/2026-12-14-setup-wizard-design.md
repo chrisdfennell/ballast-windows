@@ -252,7 +252,10 @@ practice, common on a Linux VM) could only be added by editing settings.json.
   it shows *SSH destination* (`user@host`, a host, or a Host name from the ssh
   config), *Address for links* (`LanHost`, for a config name) and the same
   optional port; no user or password box. A NAS whose saved destination is a
-  config name opens with it on.
+  config name (also `ssh://name:port`) opens with it on.
+- Left empty, *Address for links* falls back to the destination's host, so that
+  host has to resolve in DNS (browsers don't read the ssh config); otherwise
+  setup asks for the address before running the check.
 - `SetupRunner.RunWithKeyAsync(KeySetupRequest)`: no SSH.NET, no key made or
   added, nothing written to `known_hosts`; the other steps report Skipped and
   only *Check Docker* shows. It runs the everyday check through ssh.exe (the

@@ -20,7 +20,7 @@ public sealed class SetupRunnerTests
     FakeLocalSsh _local = new();
     Func<NasProfile, Task<AgentCheck>> _check = _ => Task.FromResult(Docker);
     Func<Task<int?>> _count = () => Task.FromResult<int?>(23);
-    bool _trust = true, _pastedIt = true;
+    bool _trust = true, _pastedIt = true, _resolves = true;
 
     SetupRunner Runner(INasConnector nas)
     {
@@ -30,6 +30,7 @@ public sealed class SetupRunnerTests
         {
             ConfirmNewHost = key => { _asked.Add(key); return Task.FromResult(_trust); },
             ConfirmKeyPasted = key => { _pasted.Add(key); return Task.FromResult(_pastedIt); },
+            Resolves = (_, _) => Task.FromResult(_resolves),
         };
         runner.Progress += (step, state, text) => _progress.Add((step, state, text));
         return runner;
@@ -662,6 +663,33 @@ public sealed class SetupRunnerTests
 
         Assert.Equal(saved, result.Profile.SshDestination);
         Assert.Equal(port, result.Profile.ReachabilityPort);
+    }
+
+    [Fact]
+    public async Task WithKey_ANameOnlySshKnows_NeedsTheAddressForLinks()
+    {
+        _resolves = false; // browsers look names up in DNS, never in the SSH config
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => RunWithKey(new FakeNasConnector(), "chris@docker-host"));
+
+        Assert.Equal(SetupErrorKind.BadInput, e.Kind);
+        Assert.Contains("docker-host", e.Message);
+        Assert.Contains("Address for links", e.Message);
+        Assert.Empty(_checked);
+
+        // With one, nothing needs looking up.
+        var result = await RunWithKey(new FakeNasConnector(), "chris@docker-host", lanHost: "192.168.86.127");
+        Assert.Equal("192.168.86.127", result.Profile.EffectiveLanHost);
+    }
+
+    [Fact]
+    public async Task Resolves_LooksTheNameUp()
+    {
+        var resolves = new SetupRunner(new FakeNasConnector(), _local, (_, _) => Task.FromResult(Docker), (_, _) => Task.FromResult<int?>(0)).Resolves;
+
+        Assert.True(await resolves("localhost", default));
+        Assert.True(await resolves("192.168.86.127", default));
+        Assert.False(await resolves("no-such-nas.invalid", default));
     }
 
     [Fact]
