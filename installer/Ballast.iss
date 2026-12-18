@@ -3,7 +3,7 @@
 ; Build: iscc /DAppVersion=1.2.3 /DSourceExe=..\publish\Ballast.exe installer\Ballast.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.3.1"
+  #define AppVersion "1.4.0"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\publish\Ballast.exe"

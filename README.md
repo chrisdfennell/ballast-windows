@@ -245,7 +245,7 @@ mode: single
 What Ballast sends, as JSON with a POST:
 
 ```json
-{"source": "ballast", "version": "1.3.1", "sent_at": "2026-12-15T22:31:00-05:00",
+{"source": "ballast", "version": "1.4.0", "sent_at": "2026-12-15T22:31:00-05:00",
  "nases": [{"name": "nas", "reachable": true, "error": null, "running": 9, "attention": 2, "stopped": 1,
             "disks": [{"mount": "/share/CACHEDEV1_DATA", "percent": 93}],
             "containers": [{"name": "plex", "project": "media", "state": "running", "health": "healthy",
