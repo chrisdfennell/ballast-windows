@@ -570,8 +570,9 @@ internal sealed class TrayApp : ApplicationContext
     /// <summary>
     /// What one run of the setup wizard works with: Windows' own OpenSSH files and the check a refresh
     /// makes, or in demo mode a NAS that isn't there, which refuses the password "wrong" and has no Docker for "no-docker".
+    /// The request is null when the user signs in with a key that already works; the demo NAS then refuses a destination with "wrong" in it.
     /// </summary>
-    public SetupRunner NewSetupRunner(SetupRequest request)
+    public SetupRunner NewSetupRunner(SetupRequest? request)
     {
         if (!Demo)
             return new SetupRunner(
@@ -581,15 +582,20 @@ internal sealed class TrayApp : ApplicationContext
                 async (settings, _) => (await ContainerStore.SshSourceFor(settings).FetchAsync()).Containers.Count);
 
         return new SetupRunner(
-            new FakeNasConnector(wrongPassword: request.Password == "wrong") { Delay = DemoPace },
+            new FakeNasConnector(wrongPassword: request?.Password == "wrong") { Delay = DemoPace },
             _demoSsh,
             async (settings, ct) =>
             {
                 await Task.Delay(DemoPace, ct);
-                if (request.Password == "no-docker") throw new BallastException(BallastErrorKind.DockerNotFound, "sh: docker: not found");
+                if (request is null && settings.SshDestination.Contains("wrong", StringComparison.OrdinalIgnoreCase))
+                    throw new BallastException(BallastErrorKind.SshAuthFailed, $"{settings.SshDestination}: Permission denied (publickey).");
+                if (request?.Password == "no-docker") throw new BallastException(BallastErrorKind.DockerNotFound, "sh: docker: not found");
                 return new AgentCheck(AgentOutputParser.SupportedProtocolVersion, "/usr/bin/docker", "27.1", settings.AgentPath, 0);
             },
-            (_, _) => Task.FromResult<int?>(10));
+            (_, _) => Task.FromResult<int?>(10))
+        {
+            Resolves = (_, _) => Task.FromResult(true), // the demo looks nothing up
+        };
     }
 
     /// <summary>
@@ -603,6 +609,7 @@ internal sealed class TrayApp : ApplicationContext
             nas.Name = found.Name;
             nas.NasType = found.NasType;
             nas.SshDestination = found.SshDestination;
+            nas.LanHost = found.LanHost;
             nas.AgentMode = found.AgentMode;
             nas.AgentPath = found.AgentPath;
             nas.UseSudo = found.UseSudo;

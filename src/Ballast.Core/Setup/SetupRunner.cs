@@ -1,4 +1,6 @@
 // Ballast for Windows — GPL-3.0.
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -11,6 +13,12 @@ public enum StepState { Running, Done, Failed, Skipped }
 
 /// <summary>What the wizard's pages collected. The password lives only as long as this run.</summary>
 public sealed record SetupRequest(NasType Nas, string Host, int Port, string User, string Password);
+
+/// <summary>
+/// A server this PC already signs in to with an SSH key: no password. <see cref="Destination"/> is user@host,
+/// a host, or a Host name from the user's ssh config; <see cref="LanHost"/> is the address for links, or empty.
+/// </summary>
+public sealed record KeySetupRequest(NasType Nas, string Destination, int Port, string LanHost);
 
 /// <summary>
 /// A finished setup: what the check through ssh.exe found, and the NAS it passed with: a new profile, or a
@@ -42,6 +50,13 @@ public sealed class SetupRunner(
     /// <summary>For a NAS that keeps keys in its own settings: shows the public key to paste there. True once it is pasted.</summary>
     public Func<string, Task<bool>> ConfirmKeyPasted { get; set; } = _ => Task.FromResult(false);
 
+    /// <summary>Whether web links can find a host by this name: browsers look it up in DNS, never in the SSH config.</summary>
+    public Func<string, CancellationToken, Task<bool>> Resolves { get; set; } = async (host, ct) =>
+    {
+        try { return (await Dns.GetHostAddressesAsync(host, ct)).Length > 0; }
+        catch (Exception e) when (e is SocketException or ArgumentException) { return false; }
+    };
+
     // The name goes into user@host for ssh.exe and into a command line on the NAS, so only what is inert in both.
     private static readonly Regex UserName = new(@"^[A-Za-z0-9_.@-]+\z", RegexOptions.Compiled);
 
@@ -58,6 +73,94 @@ public sealed class SetupRunner(
         if (r.Port != 22 && r.User.Contains('@'))
             return "A user name with @ only works on SSH port 22. Use port 22, or an account without @.";
         return r.Password.Length == 0 ? "Enter that user's password." : null;
+    }
+
+    /// <summary>What is wrong with a request to use the key that already works, in plain words, or null when it can start.</summary>
+    public static string? Validate(KeySetupRequest r)
+    {
+        var at = r.Destination.LastIndexOf('@');
+        var (user, host) = (r.Destination[..Math.Max(at, 0)], r.Destination[(at + 1)..]);
+        if (host.Length == 0) return "Enter the SSH destination: user@host, or a Host name from your SSH config.";
+        if (at >= 0 && (!UserName.IsMatch(user) || user.StartsWith('-')))
+            return "That user name has characters Ballast can't use. Use letters, digits, dots, dashes and underscores.";
+        try { LocalSsh.KnownHostsName(host, r.Port); }
+        catch (SetupException e) { return e.Message; }
+        if (r.Port != 22 && user.Contains('@'))
+            return "A user name with @ only works on SSH port 22. Use port 22, or an account without @.";
+        // What ssh.exe and the links read back from the ssh:// form has to be this host.
+        if (r.Port != 22 && (!Uri.TryCreate(Destination(user, host, r.Port), UriKind.Absolute, out var uri)
+            || !uri.Host.Trim('[', ']').Equals(host, StringComparison.OrdinalIgnoreCase)))
+            return "Ballast can't use that name with another port. Put the port in your SSH config and leave it at 22 here.";
+        if (r.LanHost.Length == 0) return null;
+        try { LocalSsh.KnownHostsName(r.LanHost, 22); }
+        catch (SetupException) { return "The address for links has characters an address can't have."; }
+        return null;
+    }
+
+    /// <summary>How ssh.exe is pointed at a host: user@host, or the ssh:// form for another port, where an IPv6 address needs brackets.</summary>
+    private static string Destination(string user, string host, int port)
+    {
+        var who = user.Length == 0 ? "" : $"{user}@";
+        return port == 22 ? $"{who}{host}" : $"ssh://{who}{(host.Contains(':') ? $"[{host}]" : host)}:{port}";
+    }
+
+    /// <summary>A copy of the NAS set up again (which is never changed), or a new one, with this NAS type's defaults and destination.</summary>
+    private static NasProfile NewSettings(NasType nas, NasProfile? current, string destination, int port)
+    {
+        var settings = current is null ? new NasProfile() : JsonSerializer.Deserialize<NasProfile>(JsonSerializer.Serialize(current))!;
+        NasPreset.For(nas).ApplyTo(settings);
+        settings.SshDestination = destination;
+        settings.ReachabilityPort = port;
+        return settings;
+    }
+
+    /// <summary>
+    /// Adds a server where key sign-in already works: no password, nothing done on the server or to this PC's
+    /// SSH files, only the everyday check through ssh.exe, which uses the user's own keys and ssh config.
+    /// Inline, since installing the agent needs the password. Docker is tried without sudo, then with sudo -n.
+    /// A failure throws a <see cref="SetupException"/> and nothing is returned.
+    /// </summary>
+    public async Task<SetupResult> RunWithKeyAsync(KeySetupRequest r, NasProfile? current, CancellationToken ct)
+    {
+        foreach (var skipped in new[] { SetupStep.SignIn, SetupStep.Key, SetupStep.AddKey, SetupStep.InstallAgent })
+            Progress?.Invoke(skipped, StepState.Skipped, null);
+        Progress?.Invoke(SetupStep.Check, StepState.Running, null);
+        try
+        {
+            if (Validate(r) is { } problem) throw new SetupException(SetupErrorKind.BadInput, problem);
+            var at = r.Destination.LastIndexOf('@');
+            var host = r.Destination[(at + 1)..];
+            if (r.LanHost.Length == 0 && !await Resolves(host, ct))
+                throw new SetupException(SetupErrorKind.BadInput,
+                    $"Web links can't find {host}, as browsers don't read the SSH config. Enter the NAS's LAN name or IP under Address for links.");
+            var settings = NewSettings(r.Nas, current, Destination(r.Destination[..Math.Max(at, 0)], host, r.Port), r.Port);
+            settings.AgentMode = AgentMode.Inline;
+            settings.UseSudo = false;
+            settings.LanHost = r.LanHost;
+            if (settings.Name.Trim().Length == 0) settings.Name = settings.EffectiveLanHost;
+
+            AgentCheck found;
+            try { found = await check(settings, ct); }
+            catch (BallastException e) when (e.Kind == BallastErrorKind.DockerUnavailable)
+            {
+                // Docker may only answer root here: through sudo then, which mustn't ask for a password.
+                settings.UseSudo = true;
+                found = await check(settings, ct);
+            }
+            return await FinishAsync(settings, found, ct);
+        }
+        catch (Exception e)
+        {
+            var failure = e switch
+            {
+                SetupException s => s,
+                BallastException b => Explain(b, r.Nas, ownKey: true),
+                OperationCanceledException => new SetupException(SetupErrorKind.Canceled, "Setup was canceled."),
+                _ => new SetupException(SetupErrorKind.Other, "Setup ran into a problem it didn't expect.", $"{e.GetType().Name}: {e.Message}"),
+            };
+            Progress?.Invoke(SetupStep.Check, StepState.Failed, failure.Message);
+            throw failure;
+        }
     }
 
     /// <summary>
@@ -111,12 +214,7 @@ public sealed class SetupRunner(
             }
             Report(StepState.Done);
 
-            var settings = current is null ? new NasProfile() : JsonSerializer.Deserialize<NasProfile>(JsonSerializer.Serialize(current))!;
-            NasPreset.For(r.Nas).ApplyTo(settings);
-            // ssh.exe takes a port only in the ssh:// form, where an IPv6 address needs brackets.
-            settings.SshDestination = r.Port == 22 ? $"{r.User}@{r.Host}"
-                : $"ssh://{r.User}@{(r.Host.Contains(':') ? $"[{r.Host}]" : r.Host)}:{r.Port}";
-            settings.ReachabilityPort = r.Port;
+            var settings = NewSettings(r.Nas, current, Destination(r.User, r.Host, r.Port), r.Port);
             if (settings.Name.Trim().Length == 0) settings.Name = settings.EffectiveLanHost;
 
             // Finding out about sudo has no line of its own. When it stops setup, the Docker check is what failed.
@@ -136,12 +234,10 @@ public sealed class SetupRunner(
             else Report(StepState.Skipped);
 
             Start(SetupStep.Check);
-            var found = await CheckAsync(r, settings, ct);
-            int? count = null;
-            try { count = await countContainers(settings, ct); }
-            catch (Exception e) when (e is not OperationCanceledException) { /* the check passed: a listing that fails now doesn't undo setup */ }
-            Report(StepState.Done, $"Docker {found.DockerServerVersion}" + (count is { } n ? $", {n} container{(n == 1 ? "" : "s")}" : ""));
-            return new SetupResult(settings, found, count);
+            AgentCheck found;
+            try { found = await check(settings, ct); }
+            catch (BallastException e) { throw Explain(e, r.Nas, ownKey: false); }
+            return await FinishAsync(settings, found, ct);
         }
         catch (Exception e)
         {
@@ -260,25 +356,34 @@ public sealed class SetupRunner(
         }
     }
 
-    /// <summary>The proof that everyday use will work: the real check, with the settings about to be saved.</summary>
-    private async Task<AgentCheck> CheckAsync(SetupRequest r, NasProfile settings, CancellationToken ct)
+    /// <summary>The check passed, the proof that everyday use will work: counts the containers and reports the step done.</summary>
+    private async Task<SetupResult> FinishAsync(NasProfile settings, AgentCheck found, CancellationToken ct)
     {
-        try
-        {
-            return await check(settings, ct);
-        }
-        catch (BallastException e)
-        {
-            throw e.Kind switch
-            {
-                BallastErrorKind.DockerNotFound => new SetupException(SetupErrorKind.DockerNotFound,
-                    $"Signed in, but no Docker: install {DockerApp(r.Nas)} and start it.", e.Message),
-                BallastErrorKind.SshAuthFailed or BallastErrorKind.HostKeyUnverified => new SetupException(SetupErrorKind.KeyNotAccepted,
-                    "The key was added but the NAS isn't accepting it. Check that key sign-in is allowed.", e.Message),
-                _ => new SetupException(SetupErrorKind.Other, $"{e.Title}. {e.Hint}", e.Message),
-            };
-        }
+        int? count = null;
+        try { count = await countContainers(settings, ct); }
+        catch (Exception e) when (e is not OperationCanceledException) { /* the check passed: a listing that fails now doesn't undo setup */ }
+        Progress?.Invoke(SetupStep.Check, StepState.Done, $"Docker {found.DockerServerVersion}" + (count is { } n ? $", {n} container{(n == 1 ? "" : "s")}" : ""));
+        return new SetupResult(settings, found, count);
     }
+
+    /// <summary>
+    /// Why the check through ssh.exe failed, in setup's words. <paramref name="ownKey"/>: the user's own key
+    /// and ssh config were used and Ballast added nothing, so the way out is often the password setup.
+    /// </summary>
+    private static SetupException Explain(BallastException e, NasType nas, bool ownKey) => e.Kind switch
+    {
+        BallastErrorKind.DockerNotFound => new SetupException(SetupErrorKind.DockerNotFound,
+            $"Signed in, but no Docker: install {DockerApp(nas)} and start it.", e.Message),
+        BallastErrorKind.SshAuthFailed when ownKey => new SetupException(SetupErrorKind.KeyNotAccepted,
+            "Signing in with your SSH key didn't work. Check the SSH destination, or set up with a password instead, so Ballast can add a key of its own.", e.Message),
+        BallastErrorKind.HostKeyUnverified when ownKey => new SetupException(SetupErrorKind.KeyNotAccepted,
+            "This PC doesn't know the server's fingerprint yet. Sign in to it once with ssh in a terminal and accept it, then try again. Or set up with a password: Ballast shows you the fingerprint.", e.Message),
+        BallastErrorKind.SudoDenied when ownKey => new SetupException(SetupErrorKind.SudoRefused,
+            "Docker only answers an administrator there, and sudo asks this account for a password. Add the account to the docker group, or let it use sudo without a password, then try again.", e.Message),
+        BallastErrorKind.SshAuthFailed or BallastErrorKind.HostKeyUnverified => new SetupException(SetupErrorKind.KeyNotAccepted,
+            "The key was added but the NAS isn't accepting it. Check that key sign-in is allowed.", e.Message),
+        _ => new SetupException(SetupErrorKind.Other, $"{e.Title}. {e.Hint}", e.Message),
+    };
 
     /// <summary>What Docker is called where this NAS installs it.</summary>
     private static string DockerApp(NasType nas) => nas switch

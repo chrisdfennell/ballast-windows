@@ -20,7 +20,7 @@ public sealed class SetupRunnerTests
     FakeLocalSsh _local = new();
     Func<NasProfile, Task<AgentCheck>> _check = _ => Task.FromResult(Docker);
     Func<Task<int?>> _count = () => Task.FromResult<int?>(23);
-    bool _trust = true, _pastedIt = true;
+    bool _trust = true, _pastedIt = true, _resolves = true;
 
     SetupRunner Runner(INasConnector nas)
     {
@@ -30,6 +30,7 @@ public sealed class SetupRunnerTests
         {
             ConfirmNewHost = key => { _asked.Add(key); return Task.FromResult(_trust); },
             ConfirmKeyPasted = key => { _pasted.Add(key); return Task.FromResult(_pastedIt); },
+            Resolves = (_, _) => Task.FromResult(_resolves),
         };
         runner.Progress += (step, state, text) => _progress.Add((step, state, text));
         return runner;
@@ -593,6 +594,203 @@ public sealed class SetupRunnerTests
     [Fact]
     public void Validate_AtInUserName_SaysItNeedsPort22() =>
         Assert.Contains("@", SetupRunner.Validate(new SetupRequest(NasType.Qnap, "nas", 2222, "a@b", "pw")));
+
+    // ---- a server where SSH key sign-in already works: no password ----
+
+    Task<SetupResult> RunWithKey(INasConnector nas, string destination, int port = 22, string lanHost = "",
+        NasType type = NasType.Linux, NasProfile? current = null) =>
+        Runner(nas).RunWithKeyAsync(new KeySetupRequest(type, destination, port, lanHost), current, default);
+
+    [Fact]
+    public async Task WithKey_SavesInlineWithoutSudo_AndOnlyRunsTheCheck()
+    {
+        var nas = new FakeNasConnector();
+
+        var result = await RunWithKey(nas, "docker-host", lanHost: "192.168.86.127");
+
+        (SetupStep, StepState)[] expected =
+        [
+            (SetupStep.SignIn, StepState.Skipped), (SetupStep.Key, StepState.Skipped),
+            (SetupStep.AddKey, StepState.Skipped), (SetupStep.InstallAgent, StepState.Skipped),
+            (SetupStep.Check, StepState.Running), (SetupStep.Check, StepState.Done),
+        ];
+        Assert.Equal(expected, Steps);
+        Assert.Equal("Docker 27.1, 23 containers", _progress[^1].Text);
+
+        // Chris's VM, as it had to be typed into settings.json by hand before.
+        var saved = result.Profile;
+        Assert.Equal("docker-host", saved.SshDestination);
+        Assert.Equal("192.168.86.127", saved.LanHost);
+        Assert.Equal("192.168.86.127", saved.Name);
+        Assert.Equal(NasType.Linux, saved.NasType);
+        Assert.Equal(AgentMode.Inline, saved.AgentMode); // nothing to install: Installed needs the password setup
+        Assert.False(saved.UseSudo);
+        Assert.Same(saved, Assert.Single(_checked));
+
+        // No password, no SSH.NET, no key of Ballast's, no known_hosts entry: only ssh.exe's own check.
+        Assert.Equal(0, nas.SignIns);
+        Assert.Empty(nas.Commands);
+        Assert.Empty(_local.Trusted);
+        Assert.Empty(_asked);
+    }
+
+    [Fact]
+    public async Task WithKey_SetUpAgain_KeepsWhatItDoesNotDecide()
+    {
+        var current = new NasProfile { Name = "VM", SshDestination = "old@elsewhere", RemoteHost = "vm.tailnet", LanHost = "10.0.0.9" };
+
+        var result = await RunWithKey(new FakeNasConnector(), "chris@vm.local", current: current);
+
+        Assert.Equal(current.Id, result.Profile.Id);
+        Assert.Equal("VM", result.Profile.Name);
+        Assert.Equal("vm.tailnet", result.Profile.RemoteHost);
+        Assert.Equal("", result.Profile.LanHost); // left empty, so links use vm.local
+        Assert.Equal("vm.local", result.Profile.EffectiveLanHost);
+        Assert.Equal("chris@vm.local", result.Profile.SshDestination);
+        Assert.NotSame(current, result.Profile);
+        Assert.Equal("old@elsewhere", current.SshDestination);
+        Assert.Equal("10.0.0.9", current.LanHost);
+    }
+
+    [Theory]
+    [InlineData("chris@server", 2222, "ssh://chris@server:2222")]
+    [InlineData("docker-host", 2222, "ssh://docker-host:2222")]
+    [InlineData("chris@fd00::5", 2222, "ssh://chris@[fd00::5]:2222")]
+    [InlineData("chris@fd00::5", 22, "chris@fd00::5")]
+    public async Task WithKey_AnotherPort_DestinationIsUri(string destination, int port, string saved)
+    {
+        var result = await RunWithKey(new FakeNasConnector(), destination, port);
+
+        Assert.Equal(saved, result.Profile.SshDestination);
+        Assert.Equal(port, result.Profile.ReachabilityPort);
+    }
+
+    [Fact]
+    public async Task WithKey_ANameOnlySshKnows_NeedsTheAddressForLinks()
+    {
+        _resolves = false; // browsers look names up in DNS, never in the SSH config
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => RunWithKey(new FakeNasConnector(), "chris@docker-host"));
+
+        Assert.Equal(SetupErrorKind.BadInput, e.Kind);
+        Assert.Contains("docker-host", e.Message);
+        Assert.Contains("Address for links", e.Message);
+        Assert.Empty(_checked);
+
+        // With one, nothing needs looking up.
+        var result = await RunWithKey(new FakeNasConnector(), "chris@docker-host", lanHost: "192.168.86.127");
+        Assert.Equal("192.168.86.127", result.Profile.EffectiveLanHost);
+    }
+
+    [Fact]
+    public async Task Resolves_LooksTheNameUp()
+    {
+        var resolves = new SetupRunner(new FakeNasConnector(), _local, (_, _) => Task.FromResult(Docker), (_, _) => Task.FromResult<int?>(0)).Resolves;
+
+        Assert.True(await resolves("localhost", default));
+        Assert.True(await resolves("192.168.86.127", default));
+        Assert.False(await resolves("no-such-nas.invalid", default));
+    }
+
+    [Fact]
+    public async Task WithKey_DockerOnlyForRoot_TriesSudo()
+    {
+        _check = settings => settings.UseSudo ? Task.FromResult(Docker)
+            : throw new BallastException(BallastErrorKind.DockerUnavailable);
+
+        var result = await RunWithKey(new FakeNasConnector(), "chris@server");
+
+        Assert.True(result.Profile.UseSudo);
+        Assert.Equal(2, _checked.Count);
+        Assert.Equal((SetupStep.Check, StepState.Done, "Docker 27.1, 23 containers"), _progress[^1]);
+    }
+
+    [Fact]
+    public async Task WithKey_SudoWantsAPassword_SaysWhatToDo()
+    {
+        _check = settings => throw (settings.UseSudo
+            ? new BallastException(BallastErrorKind.SudoDenied)
+            : new BallastException(BallastErrorKind.DockerUnavailable));
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => RunWithKey(new FakeNasConnector(), "chris@server"));
+
+        Assert.Equal(SetupErrorKind.SudoRefused, e.Kind);
+        Assert.Contains("docker group", e.Message);
+        Assert.Equal((SetupStep.Check, StepState.Failed, e.Message), _progress[^1]);
+    }
+
+    [Fact]
+    public async Task WithKey_KeyRefused_PointsToThePasswordSetup()
+    {
+        _check = _ => throw new BallastException(BallastErrorKind.SshAuthFailed, "chris@server: Permission denied (publickey).");
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => RunWithKey(new FakeNasConnector(), "chris@server"));
+
+        Assert.Equal(SetupErrorKind.KeyNotAccepted, e.Kind);
+        Assert.Contains("password", e.Message);
+        Assert.DoesNotContain("was added", e.Message); // Ballast added nothing on this path
+        Assert.Contains("Permission denied", e.Details);
+        Assert.Equal((SetupStep.Check, StepState.Failed, e.Message), _progress[^1]);
+        Assert.Single(_checked); // a refused key isn't tried again with sudo
+    }
+
+    [Fact]
+    public async Task WithKey_UnknownHostKey_SaysHowToTrustIt()
+    {
+        _check = _ => throw new BallastException(BallastErrorKind.HostKeyUnverified, "Host key verification failed.");
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => RunWithKey(new FakeNasConnector(), "chris@server"));
+
+        Assert.Equal(SetupErrorKind.KeyNotAccepted, e.Kind); // Try again, once it is trusted in a terminal
+        Assert.Contains("fingerprint", e.Message);
+        Assert.Empty(_local.Trusted); // never trusted behind the user's back
+    }
+
+    [Fact]
+    public async Task WithKey_NoDocker_SaysWhereToGetIt()
+    {
+        _check = _ => throw new BallastException(BallastErrorKind.DockerNotFound);
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => RunWithKey(new FakeNasConnector(), "admin@nas", type: NasType.Qnap));
+
+        Assert.Equal(SetupErrorKind.DockerNotFound, e.Kind);
+        Assert.Equal("Signed in, but no Docker: install Container Station and start it.", e.Message);
+    }
+
+    [Theory]
+    [InlineData("", 22, "")]
+    [InlineData("-oProxyCommand=x", 22, "")]
+    [InlineData("chris@-oProxyCommand=x", 22, "")]
+    [InlineData("docker host", 22, "")]
+    [InlineData("chris@nas;reboot", 22, "")]
+    [InlineData("$(id)@nas", 22, "")]
+    [InlineData("@nas", 22, "")]
+    [InlineData("chris@", 22, "")]
+    [InlineData("ssh://chris@nas:2222", 22, "")]
+    [InlineData("chris@nas", 0, "")]
+    [InlineData("first.last@example.com@nas", 2222, "")]
+    [InlineData("docker-host", 22, "-oProxyCommand=x")]
+    [InlineData("docker-host", 22, "nas;reboot")]
+    public async Task WithKey_Validate_RejectsBadInput(string destination, int port, string lanHost)
+    {
+        var request = new KeySetupRequest(NasType.Linux, destination, port, lanHost);
+
+        Assert.False(string.IsNullOrWhiteSpace(SetupRunner.Validate(request)));
+
+        var e = await Assert.ThrowsAsync<SetupException>(() => Runner(new FakeNasConnector()).RunWithKeyAsync(request, null, default));
+        Assert.Equal(SetupErrorKind.BadInput, e.Kind);
+        Assert.Equal(SetupRunner.Validate(request), e.Message);
+        Assert.Empty(_checked);
+    }
+
+    [Theory]
+    [InlineData("docker-host", 22, "")]
+    [InlineData("docker_host", 22, "192.168.86.127")]
+    [InlineData("chris@server.local", 2222, "")]
+    [InlineData("first.last@example.com@nas", 22, "nas.local")]
+    [InlineData("root@fd00::5", 22, "fd00::5")]
+    public void WithKey_Validate_AcceptsPlainInput(string destination, int port, string lanHost) =>
+        Assert.Null(SetupRunner.Validate(new KeySetupRequest(NasType.Linux, destination, port, lanHost)));
 
     // ---- which thread the window hears on ----
 

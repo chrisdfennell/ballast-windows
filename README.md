@@ -108,6 +108,7 @@ Run `Ballast.exe`. The first time, the setup wizard opens:
 1. **Which NAS?** Pick yours: Synology, QNAP, Unraid, TrueNAS SCALE, OpenMediaVault, Asustor, TerraMaster or another Linux server.
 2. **Get it ready.** A short checklist of what to turn on on the NAS (SSH, an account that may use it, the NAS's Docker app). If it's already done, press Next.
 3. **Sign in** with the NAS address, user name and password. The password is used once, to set things up, and never saved.
+   Already sign in to it with an SSH key, maybe with password sign-in turned off? Turn on *I can already sign in to it with an SSH key* and give the *SSH destination* instead: `user@host`, or a `Host` name from `%USERPROFILE%\.ssh\config`, with *Address for links* (its LAN name or IP) when it's a config name. No password is asked for. Setup skips the fingerprint, key and agent steps and only checks that Docker answers over your own key and SSH config, so the server has to be known to this PC already (sign in once with `ssh` in a terminal). Ballast then sends its script with each refresh (Inline) and tries Docker without sudo first, then with `sudo -n`. To have the agent installed on the server, use the password setup.
 4. **Is this your NAS?** The first time this PC connects, Ballast shows the NAS's fingerprint and asks before trusting it. If that NAS's key ever changes, setup stops and says so.
 5. **Setting up.** Ballast makes its own SSH key (`%USERPROFILE%\.ssh\id_ballast`), adds it to the NAS, installs the agent where that NAS needs it, and checks that Docker answers over the new key. If a step fails, it says what went wrong in plain words, with *Try again*.
 6. **Done.** Ballast lives in the tray (you may need to drag its icon out of the ^ overflow area). Click it, or press **Ctrl+Alt+B**.
@@ -161,7 +162,7 @@ Same as the Mac version: `ballast.url`, `ballast.port`, `ballast.scheme`, `balla
 
 ## More than one NAS
 
-Ballast can watch several NASes at once. *Settings > Connection > Add a NAS…* runs the setup wizard for a new one; the NASes you have stay as they are.
+Ballast can watch several NASes at once. *Settings > Connection > Add a NAS…* runs the setup wizard for a new one; the NASes you have stay as they are. A server you already sign in to with an SSH key, such as a Linux VM with password sign-in turned off, needs no password: turn on *I can already sign in to it with an SSH key* on the wizard's *Sign in* page (see [Set up](#set-up)).
 
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-two-nas-dark.png"><img src="https://github.com/chrisdfennell/ballast-windows/raw/screenshots/popup-two-nas.png" alt="The Ballast popup with two NASes: each NAS's name above its own Compose projects" width="380"></picture>
