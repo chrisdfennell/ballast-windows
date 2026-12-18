@@ -289,6 +289,37 @@ internal static class SmokeTest
         steps.Enqueue(("setup: done", () => Press(6)));
         Shot("setup-7", () => Open<SetupWizardForm>());
         steps.Enqueue(("close setup", () => Open<SetupWizardForm>()?.Close()));
+
+        // Set up again with a key that already works: no password, and the destination a name from the SSH config.
+        steps.Enqueue(("setup with a key", () =>
+        {
+            app.ShowSetup();
+            Wizard().GoTo(3);
+            All(Wizard()).OfType<CheckBox>().First(c => c.Text.Contains("SSH key")).Checked = true;
+            if (All(Wizard()).OfType<TextBox>().First(b => b.AccessibleName == "Password").Visible)
+                throw new InvalidOperationException("The password box shows for a key that already works");
+            Type("SSH destination", "wrong-host");
+            Type("Address for links", "192.168.1.60");
+        }));
+        Shot("setup-4-key", () => Open<SetupWizardForm>());
+        steps.Enqueue(("setup with a key: refused", () =>
+        {
+            Press(5);
+            Ready();
+            if (Wizard().MainButton.Text != "Try again") throw new InvalidOperationException("A refused key didn't end on Try again");
+        }));
+        steps.Enqueue(("setup with a key: accepted", () =>
+        {
+            Wizard().GoTo(3);
+            Type("SSH destination", "docker-host");
+            Press(5);
+            Ready();
+            Press(6);
+            var saved = app.Settings.Nases[0];
+            if (saved is not { SshDestination: "docker-host", LanHost: "192.168.1.60", AgentMode: AgentMode.Inline, UseSudo: false })
+                throw new InvalidOperationException($"Setup with a key saved {saved.SshDestination}, {saved.LanHost}, {saved.AgentMode}, sudo {saved.UseSudo}");
+        }));
+        steps.Enqueue(("close setup with a key", () => Open<SetupWizardForm>()?.Close()));
         steps.Enqueue(("ssh library", () =>
         {
             // The real connector, at a port of this PC nothing listens on. SSH.NET has to load from the

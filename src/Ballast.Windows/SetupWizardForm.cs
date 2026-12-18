@@ -51,6 +51,10 @@ internal sealed class SetupWizardForm : Form
     private readonly TextBox _user = new() { AccessibleName = "User" };
     private readonly TextBox _password = new() { AccessibleName = "Password", UseSystemPasswordChar = true };
     private readonly TextBox _port = new() { AccessibleName = "Port", Text = "22", Width = 70, Visible = false };
+    private readonly CheckBox _withKey = new() { Text = "I can already sign in to it with an SSH key", AutoSize = true, Margin = new Padding(0, 0, 0, 10) };
+    private readonly TextBox _destination = new() { AccessibleName = "SSH destination" };
+    private readonly TextBox _lanHost = new() { AccessibleName = "Address for links" };
+    private readonly Label _signInText = Words(), _demoText = Words();
     private readonly Label _portLabel = Words("Port");
     private readonly LinkLabel _otherPort = new() { Text = "Different SSH port", AutoSize = true, Margin = new Padding(0, 6, 0, 12) };
     private readonly Label _signInError = Words();
@@ -74,6 +78,8 @@ internal sealed class SetupWizardForm : Form
     private SetupRunner? _runner;
     private CancellationTokenSource? _cts;
     private SetupRequest? _request;
+    /// <summary>Set in place of <see cref="_request"/> when the user signs in with a key that already works.</summary>
+    private KeySetupRequest? _keyRequest;
     private TaskCompletionSource<bool>? _question;
     private Phase _phase;
     private bool _canRetry;
@@ -253,7 +259,7 @@ internal sealed class SetupWizardForm : Form
     {
         var page = Page(
             Words("Ballast shows the Docker containers on your NAS, here in the Windows tray."),
-            Words("Setup takes a minute or two. You pick your NAS, type its password once, and Ballast does the rest."),
+            Words("Setup takes a minute or two. You pick your NAS, type its password once (or none, if you already sign in to it with an SSH key), and Ballast does the rest."),
             Subtle("The password is only used for this setup. Ballast never stores it."));
         if (_app.Demo)
         {
@@ -346,17 +352,21 @@ internal sealed class SetupWizardForm : Form
 
     private Control SignInPage()
     {
-        var page = Page(Words("The account you sign in to the NAS with. Ballast uses the password once, for this setup, and doesn't keep it."));
+        var page = Page(_withKey, _signInText);
 
         if (Parts(_nas?.SshDestination ?? "") is { } now)
         {
             (_host.Text, _user.Text, _port.Text) = (now.Host, now.User, now.Port.ToString());
             _otherPortShown = now.Port != 22;
+            _destination.Text = $"{now.User}@{now.Host}";
         }
         else if (_nas is { IsConfigured: true })
         {
-            page.Controls.Add(Subtle("Your current setup uses an SSH config name. Change it under Settings > Advanced."));
+            // A Host name from the SSH config: only the path for a key that already works can set that up again.
+            _withKey.Checked = true;
+            _destination.Text = _nas.SshDestination.Trim();
         }
+        _lanHost.Text = _nas?.LanHost ?? "";
 
         var grid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Margin = Padding.Empty };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -370,10 +380,13 @@ internal sealed class SetupWizardForm : Form
             box.TextChanged += (_, _) => _signInError.Text = "";
             grid.Controls.Add(label, 0, grid.RowCount);
             grid.Controls.Add(box, 1, grid.RowCount++);
+            box.Tag = label; // shown and hidden with its box
         }
         Field(Words("NAS address"), _host);
         Field(Words("User"), _user);
         Field(Words("Password"), _password);
+        Field(Words("SSH destination"), _destination);
+        Field(Words("Address for links"), _lanHost);
         Field(_portLabel, _port);
         _port.Anchor = AnchorStyles.Left;
         _portLabel.Visible = _port.Visible = _otherPortShown;
@@ -387,10 +400,31 @@ internal sealed class SetupWizardForm : Form
         _signInError.ForeColor = Theme.Down;
         _signInError.Margin = new Padding(0, 8, 0, 12);
 
-        page.Controls.AddRange([grid, _otherPort, _signInError]);
-        if (_app.Demo)
-            page.Controls.Add(Subtle("Demo: a pretend NAS answers, so any address, user and password work. The password \"wrong\" shows a sign-in that fails, and \"no-docker\" a NAS without Docker."));
+        _demoText.ForeColor = _theme.SubtleText;
+        _demoText.Visible = _app.Demo;
+        page.Controls.AddRange([grid, _otherPort, _signInError, _demoText]);
+        _withKey.CheckedChanged += (_, _) =>
+        {
+            _signInError.Text = "";
+            ShowSignInFields();
+            (_withKey.Checked ? _destination : _host).Select();
+        };
+        ShowSignInFields();
         return page;
+    }
+
+    /// <summary>The password setup's fields, or the ones for a key that already works.</summary>
+    private void ShowSignInFields()
+    {
+        var key = _withKey.Checked;
+        foreach (var (box, shown) in new[] { (_host, !key), (_user, !key), (_password, !key), (_destination, key), (_lanHost, key) })
+            box.Visible = ((Control)box.Tag!).Visible = shown;
+        _signInText.Text = key
+            ? "Ballast signs in as you do, with your own key and SSH config, and needs no password. Address for links is only needed when the destination is a name from your SSH config. Nothing is installed on the NAS: Ballast sends its script with each refresh. To install its agent there, set up with a password instead."
+            : "The account you sign in to the NAS with. Ballast uses the password once, for this setup, and doesn't keep it.";
+        _demoText.Text = key
+            ? "Demo: a pretend NAS answers, so any destination works. One with \"wrong\" in it shows a key the NAS refuses."
+            : "Demo: a pretend NAS answers, so any address, user and password work. The password \"wrong\" shows a sign-in that fails, and \"no-docker\" a NAS without Docker.";
     }
 
     /// <summary>Host, user and port of a saved destination. Null for an ssh config name, which says none of them.</summary>
@@ -543,6 +577,7 @@ internal sealed class SetupWizardForm : Form
         Control first = page switch
         {
             PickNas => _nasChoices.First(choice => choice.Checked),
+            SignIn when _withKey.Checked => _destination,
             SignIn => _host.TextLength == 0 ? _host : _user.TextLength == 0 ? _user : _password,
             Trust => _fingerprint,
             _ => _next.Visible ? _next : _back,
@@ -557,12 +592,14 @@ internal sealed class SetupWizardForm : Form
             case SignIn:
                 var port = !_otherPortShown ? 22 : int.TryParse(_port.Text.Trim(), out var typed) ? typed : 0;
                 var request = new SetupRequest(SelectedNas, _host.Text.Trim(), port, _user.Text.Trim(), _password.Text);
-                if (SetupRunner.Validate(request) is { } problem)
+                var keyRequest = new KeySetupRequest(SelectedNas, _destination.Text.Trim(), port, _lanHost.Text.Trim());
+                if ((_withKey.Checked ? SetupRunner.Validate(keyRequest) : SetupRunner.Validate(request)) is { } problem)
                 {
                     _signInError.Text = problem;
                     return;
                 }
-                _request = request;
+                _request = _withKey.Checked ? null : request;
+                _keyRequest = _withKey.Checked ? keyRequest : null;
                 Run();
                 break;
             case Trust:
@@ -592,20 +629,21 @@ internal sealed class SetupWizardForm : Form
 
     private async void Run()
     {
-        var request = _request!;
+        var (request, keyRequest) = (_request, _keyRequest);
+        var nasType = request?.Nas ?? keyRequest!.Nas;
         var cts = _cts = new CancellationTokenSource();
         var runner = _runner = _app.NewSetupRunner(request);
         // A run that was left may still report. Only the window's current run gets to change it.
         runner.Progress += (step, state, found) => OnUi(() => { if (runner == _runner) ShowStep(step, state, found); });
         runner.ConfirmNewHost = key => Ask(runner, cts.Token, () =>
         {
-            _trustText.Text = $"First time connecting to {request.Host}. Its fingerprint is:";
+            _trustText.Text = $"First time connecting to {request!.Host}. Its fingerprint is:";
             _fingerprint.Text = key.Sha256Fingerprint;
             ShowPage(Trust);
         });
         runner.ConfirmKeyPasted = publicKey => Ask(runner, cts.Token, () =>
         {
-            _pasteText.Text = $"This NAS keeps keys in its own settings. Copy this one, paste it there under {SetupPlan.For(request.Nas).PasteLocation}, and save.";
+            _pasteText.Text = $"This NAS keeps keys in its own settings. Copy this one, paste it there under {SetupPlan.For(nasType).PasteLocation}, and save.";
             _key.Text = publicKey;
             _copy.Text = "Copy";
             _paste.Visible = true;
@@ -617,12 +655,12 @@ internal sealed class SetupWizardForm : Form
         _paste.Visible = _failure.Visible = false;
         foreach (var (step, _, _) in StepTexts) ShowStep(step, null);
         // The agent's line shows where this kind of NAS gets one, or once setup finds it has to install it after all.
-        _steps[SetupStep.InstallAgent].Row.Visible = SetupPlan.For(request.Nas).InstallAgent;
+        _steps[SetupStep.InstallAgent].Row.Visible = request is not null && SetupPlan.For(nasType).InstallAgent;
         _spin.Start();
         ShowPage(Running);
         try
         {
-            var result = await runner.RunAsync(request, _nas, cts.Token);
+            var result = await (request is not null ? runner.RunAsync(request, _nas, cts.Token) : runner.RunWithKeyAsync(keyRequest!, _nas, cts.Token));
             if (runner != _runner) return; // left or closed while it ran
             EndRun();
             _app.SetupFinished(result.Profile);
@@ -661,6 +699,7 @@ internal sealed class SetupWizardForm : Form
         _cts = null;
         _runner = null;
         _request = null;
+        _keyRequest = null;
         _question = null;
         _password.Clear();
         _spin.Stop();

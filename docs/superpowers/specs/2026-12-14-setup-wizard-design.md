@@ -241,3 +241,27 @@ When nothing is set up yet the line reads "Not set up yet" and the button "Set u
 - How the fake NAS is wired into demo mode.
 - Whether page 3's hints reuse `NasPreset.Steps` or get new short strings (new
   ones are fine; the long steps text can then be dropped).
+
+## Added 2026-12-18: a server where key sign-in already works
+
+Why: the wizard always asked for the password, to put `id_ballast` on the NAS. A
+server where SSH key sign-in already works and password sign-in is off (good
+practice, common on a Linux VM) could only be added by editing settings.json.
+
+- *Sign in* has a check box, "I can already sign in to it with an SSH key". On,
+  it shows *SSH destination* (`user@host`, a host, or a Host name from the ssh
+  config), *Address for links* (`LanHost`, for a config name) and the same
+  optional port; no user or password box. A NAS whose saved destination is a
+  config name opens with it on.
+- `SetupRunner.RunWithKeyAsync(KeySetupRequest)`: no SSH.NET, no key made or
+  added, nothing written to `known_hosts`; the other steps report Skipped and
+  only *Check Docker* shows. It runs the everyday check through ssh.exe (the
+  user's own keys and ssh config) with the preset's NAS type, `AgentMode.Inline`
+  and `UseSudo = false`; when Docker doesn't answer without sudo it checks once
+  more with `sudo -n`. Saved only when that passes, as before.
+- Installed mode is not offered on this path: installing the agent needs sudo
+  with the password. The page says so and points to the password setup.
+- Failures in plain words: the key refused ("set up with a password instead"),
+  an unknown fingerprint ("sign in once with ssh in a terminal", never trusted
+  for the user), sudo wanting a password ("add the account to the docker group").
+- Demo mode: any destination works; one with "wrong" in it is refused.
