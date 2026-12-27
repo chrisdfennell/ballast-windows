@@ -4,11 +4,12 @@
 
 <h1 align="center">Ballast for Windows</h1>
 
+<p align="center"><a href="https://github.com/chrisdfennell/ballast-windows/releases"><img src="https://chrisdfennell.github.io/img/badges/repo/ballast-windows.svg" alt="Downloads, newest release, stars and license"></a></p>
+
 <p align="center">
   <a href="https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml"><img src="https://github.com/chrisdfennell/ballast-windows/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-2f6fd6" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/.NET-8-512bd4" alt=".NET 8">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-3a7d44" alt="License: GPL-3.0"></a>
+  <img src="https://chrisdfennell.github.io/img/badges/made/windows-10-11.svg" alt="Windows 10 and 11">
+  <img src="https://chrisdfennell.github.io/img/badges/made/net-8.svg" alt=".NET 8">
 </p>
 
 <p align="center">
